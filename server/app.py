@@ -66,7 +66,7 @@ def _finalize_finding(data: dict) -> dict:
                 data["cvss_version"] = scored["version"]
     return data
 
-from . import auth, db
+from . import ai_assist, auth, db
 from .bootstrap import build_bootstrap
 from .report import build_report, render_markdown
 from .security import (
@@ -105,7 +105,8 @@ app = FastAPI(title="Siege Tower", version="0.2.0", lifespan=_lifespan)
 app.add_middleware(SecurityHeadersMiddleware, hsts=_BEHIND_TLS)
 app.add_middleware(
     BodySizeLimitMiddleware, max_bytes=_MAX_BODY_BYTES,
-    upload_prefixes=("/api/evidence", "/api/imports", "/api/branding/logo"),
+    upload_prefixes=("/api/evidence", "/api/imports", "/api/branding/logo",
+                     "/api/ai/roe-parse"),
     upload_max_bytes=evidence_store.MAX_EVIDENCE_BYTES + 1_048_576,  # + multipart overhead
 )
 
@@ -203,6 +204,11 @@ class PlanStep(BaseModel):
 # no markup can be stored in them.
 _TOKEN_RE = r"^[A-Za-z0-9_.:+ /-]*$"
 _Token = Annotated[str, Field(max_length=64, pattern=_TOKEN_RE)]
+# Scope targets (hosts, URLs, CIDRs) are free-form but may not carry markup or
+# control characters; ATT&CK technique IDs have one shape.
+_Target = Annotated[str, Field(min_length=1, max_length=255, pattern=r"^[^<>\x00-\x1f\x7f]*$")]
+_TechId = Annotated[str, Field(max_length=16, pattern=r"^T\d{4}(\.\d{3})?$")]
+_AI_DRAFT_FIELDS = ("description", "impact", "remediation")
 _OUTCOMES = ("attempted", "succeeded", "fell_back", "failed", "blocked", "skipped", "not_started")
 
 
@@ -251,6 +257,8 @@ class FindingIn(BaseModel):
     tags: list[str] = Field(default_factory=list, max_length=100)
     evidence_ids: list[str] = Field(default_factory=list, max_length=500)
     library_id: str | None = Field(default=None, max_length=64)
+    # Which narrative fields hold accepted-but-unedited AI drafts (a label only).
+    ai_drafted_fields: list[Literal[_AI_DRAFT_FIELDS]] = Field(default_factory=list, max_length=3)
 
 
 class FindingUpdateIn(BaseModel):
@@ -271,6 +279,7 @@ class FindingUpdateIn(BaseModel):
     cwe: str | None = Field(default=None, max_length=32)
     tags: list[str] | None = Field(default=None, max_length=100)
     evidence_ids: list[str] | None = Field(default=None, max_length=500)
+    ai_drafted_fields: list[Literal[_AI_DRAFT_FIELDS]] | None = Field(default=None, max_length=3)
 
 
 class RetestIn(BaseModel):
@@ -329,6 +338,30 @@ class FollowupIn(BaseModel):
     succeeded_technique_ids: list[str] = Field(default_factory=list, max_length=1000)
 
 
+class AiStepNote(BaseModel):
+    model_config = {"extra": "ignore"}
+    uid: str = Field(max_length=64)
+    tid: _TechId
+    rationale: str = Field(min_length=1, max_length=2000)
+
+
+class AiDetectionNote(BaseModel):
+    model_config = {"extra": "ignore"}
+    technique_id: _TechId
+    telemetry: list[Annotated[str, Field(max_length=500)]] = Field(default_factory=list, max_length=12)
+    detections: list[Annotated[str, Field(max_length=500)]] = Field(default_factory=list, max_length=12)
+
+
+class AiPlanNotesIn(BaseModel):
+    """AI-drafted plan rationale / detection notes the user chose to keep.
+    Stored and rendered as untrusted text, always labelled AI-drafted."""
+    model_config = {"extra": "ignore"}
+    steps: list[AiStepNote] = Field(default_factory=list, max_length=1000)
+    detections: list[AiDetectionNote] = Field(default_factory=list, max_length=1000)
+    generated_at: str | None = Field(default=None, max_length=64, pattern=_TOKEN_RE)
+    model: str | None = Field(default=None, max_length=100, pattern=_TOKEN_RE)
+
+
 class EngagementIn(BaseModel):
     model_config = {"extra": "ignore"}
     name: str = Field(min_length=1, max_length=255)
@@ -338,7 +371,11 @@ class EngagementIn(BaseModel):
     box_type: str = Field(default="black", max_length=16, pattern=_TOKEN_RE)
     scope_platforms: list[_Token] = Field(default_factory=list, max_length=32)
     restrictions: list[_Token] = Field(default_factory=list, max_length=32)
-    in_scope_targets: list[str] = Field(default_factory=list, max_length=512)
+    in_scope_targets: list[_Target] = Field(default_factory=list, max_length=512)
+    out_of_scope: list[_Target] = Field(default_factory=list, max_length=512)
+    forbidden_technique_ids: list[_TechId] = Field(default_factory=list, max_length=200)
+    roe_notes: str | None = _LONG
+    ai_plan_notes: AiPlanNotesIn | None = None
     time_budget_hours: float | None = Field(default=None, ge=0, le=100000)
     plan: list[PlanStep] = Field(default_factory=list, max_length=1000)
     logs: dict[str, LogEntry] = Field(default_factory=dict)
@@ -352,11 +389,15 @@ class EngagementUpdateIn(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=255)
     client: str | None = _STR
     authorization_ref: str | None = _STR
-    objective: str | None = Field(default=None, max_length=64)
-    box_type: str | None = Field(default=None, max_length=16)
-    scope_platforms: list[str] | None = Field(default=None, max_length=32)
-    restrictions: list[str] | None = Field(default=None, max_length=32)
-    in_scope_targets: list[str] | None = Field(default=None, max_length=512)
+    objective: str | None = Field(default=None, max_length=64, pattern=_TOKEN_RE)
+    box_type: str | None = Field(default=None, max_length=16, pattern=_TOKEN_RE)
+    scope_platforms: list[_Token] | None = Field(default=None, max_length=32)
+    restrictions: list[_Token] | None = Field(default=None, max_length=32)
+    in_scope_targets: list[_Target] | None = Field(default=None, max_length=512)
+    out_of_scope: list[_Target] | None = Field(default=None, max_length=512)
+    forbidden_technique_ids: list[_TechId] | None = Field(default=None, max_length=200)
+    roe_notes: str | None = _LONG
+    ai_plan_notes: AiPlanNotesIn | None = None
     time_budget_hours: float | None = Field(default=None, ge=0, le=100000)
     plan: list[PlanStep] | None = Field(default=None, max_length=1000)
     logs: dict[str, LogEntry] | None = None
@@ -781,6 +822,21 @@ def _progress(eng: dict) -> dict:
             "pct": round(100.0 * worked / total) if total else 0}
 
 
+def _prune_plan_notes(notes: dict | None, plan: list) -> dict | None:
+    """Drop kept AI plan notes that no longer match a step / technique of the
+    plan (technique IDs are only ever shown against the plan's own)."""
+    if not notes:
+        return None
+    by_uid = {s.get("uid"): s.get("tid") for s in plan if isinstance(s, dict)}
+    tids = {t for t in by_uid.values() if t in _PLAYS_BY_ID}
+    steps = [s for s in notes.get("steps") or []
+             if s.get("tid") in tids and by_uid.get(s.get("uid")) == s.get("tid")]
+    dets = [d for d in notes.get("detections") or [] if d.get("technique_id") in tids]
+    if not steps and not dets:
+        return None
+    return {**notes, "steps": steps, "detections": dets}
+
+
 @app.get("/api/engagements")
 def list_engagements(user: dict = Depends(auth.current_user)):
     out = []
@@ -797,7 +853,9 @@ def list_engagements(user: dict = Depends(auth.current_user)):
 @app.post("/api/engagements", status_code=201)
 def create_engagement(body: EngagementIn, request: Request,
                       user: dict = Depends(auth.require_role("operator"))):
-    eng = db.create_engagement(user["org_id"], user["id"], body.model_dump())
+    data = body.model_dump()
+    data["ai_plan_notes"] = _prune_plan_notes(data.get("ai_plan_notes"), data.get("plan") or [])
+    eng = db.create_engagement(user["org_id"], user["id"], data)
     db.audit("engagement_create", actor_id=user["id"], org_id=user["org_id"],
              target_id=eng["id"], ip=getattr(request.state, "client_ip", None))
     return eng
@@ -814,7 +872,16 @@ def get_engagement(eid: str, user: dict = Depends(auth.current_user)):
 @app.put("/api/engagements/{eid}")
 def update_engagement(eid: str, body: EngagementUpdateIn, request: Request,
                       user: dict = Depends(auth.require_role("operator"))):
-    e = db.update_engagement(eid, user["org_id"], body.model_dump(exclude_unset=True))
+    data = body.model_dump(exclude_unset=True)
+    if "plan" in data or "ai_plan_notes" in data:
+        # Kept AI notes must always line up with the plan as saved.
+        existing = db.get_engagement(eid, user["org_id"])
+        if not existing:
+            raise HTTPException(status_code=404, detail="Engagement not found")
+        plan = data["plan"] if data.get("plan") is not None else existing.get("plan") or []
+        notes = data["ai_plan_notes"] if "ai_plan_notes" in data else existing.get("ai_plan_notes")
+        data["ai_plan_notes"] = _prune_plan_notes(notes, plan)
+    e = db.update_engagement(eid, user["org_id"], data)
     if not e:
         raise HTTPException(status_code=404, detail="Engagement not found")
     db.audit("engagement_update", actor_id=user["id"], org_id=user["org_id"],
@@ -876,6 +943,9 @@ def _public_projection(rep: dict) -> dict:
                     for s in rep.get("steps", [])]
     if isinstance(rep.get("summary"), dict):
         out["summary"] = {k: v for k, v in rep["summary"].items() if k != "operators"}
+    out.pop("ai_plan_notes", None)
+    if isinstance(rep.get("roe"), dict):
+        out["roe"] = {k: v for k, v in rep["roe"].items() if k != "roe_notes"}
     return out
 
 
@@ -1134,6 +1204,8 @@ def create_finding(body: FindingIn, request: Request,
                    user: dict = Depends(auth.require_role("operator"))):
     _validate_finding_enums(body.severity, body.status)
     data = _finalize_finding(body.model_dump())
+    data["ai_drafted_fields"] = sorted(k for k in set(data.get("ai_drafted_fields") or [])
+                                       if data.get(k))
     eid = data.pop("engagement_id", None)
     if eid and not db.get_engagement(eid, user["org_id"]):
         raise HTTPException(status_code=404, detail="Engagement not found")
@@ -1167,6 +1239,17 @@ def update_finding(fid: str, body: FindingUpdateIn, request: Request,
     if "engagement_id" in data and data["engagement_id"] \
             and not db.get_engagement(data["engagement_id"], user["org_id"]):
         raise HTTPException(status_code=404, detail="Engagement not found")
+    # "AI-drafted" label: set only for a field whose accepted draft arrives in
+    # this same save; cleared as soon as a later save changes that field.
+    declared = set(data.pop("ai_drafted_fields", None) or [])
+    labelled = set(existing.get("ai_drafted_fields") or [])
+    for k in _AI_DRAFT_FIELDS:
+        if k in declared and data.get(k):
+            labelled.add(k)
+        elif k in data and data[k] != existing.get(k):
+            labelled.discard(k)
+    if labelled != set(existing.get("ai_drafted_fields") or []):
+        data["ai_drafted_fields"] = sorted(labelled)
     # Record a status transition in the finding's history (remediation trail).
     if "status" in data and data["status"] != existing.get("status"):
         history = list(existing.get("status_history") or [])
@@ -1472,6 +1555,223 @@ def purge_evidence(eid: str, request: Request,
     db.audit("evidence_purge", actor_id=user["id"], org_id=user["org_id"],
              target_id=eid, ip=getattr(request.state, "client_ip", None))
     return Response(status_code=204)
+
+
+# ── AI assist (opt-in drafting; see server/ai_assist.py) ─────────
+#
+# Every route here: authenticated, operator role (status: any role), engagement
+# looked up inside the caller's org, refused unless AI assist is configured for
+# the install AND switched on for that engagement, rate-limited per user, and
+# counted against a per-user daily quota. Each call is audited with feature and
+# token counts only. Nothing a route returns is saved: the user applies a
+# proposal through the ordinary validated save routes above.
+
+_ai_limiter = RateLimiter(
+    limit=max(1, int(os.environ.get("SIEGETOWER_AI_RATE_PER_MIN", "6") or 6)),
+    window_seconds=60,
+)
+
+
+class AiToggleIn(BaseModel):
+    enabled: bool
+
+
+class AiEngagementIn(BaseModel):
+    engagement_id: str = Field(min_length=1, max_length=64)
+
+
+class AiFindingIn(BaseModel):
+    finding_id: str = Field(min_length=1, max_length=64)
+
+
+def _ai_engagement(eid: str, user: dict) -> dict:
+    """Ownership + both switches. Spends nothing."""
+    eng = db.get_engagement(eid, user["org_id"])
+    if not eng:
+        raise HTTPException(status_code=404, detail="Engagement not found")
+    if not ai_assist.globally_enabled():
+        raise HTTPException(status_code=503, detail=ai_assist.NOT_CONFIGURED)
+    if not eng.get("ai_assist_enabled"):
+        raise HTTPException(status_code=403,
+                            detail="AI assist is switched off for this engagement")
+    return eng
+
+
+def _ai_run(request: Request, user: dict, eid: str, feature: str, fn):
+    """Rate-limit, take quota, run one AI feature, audit it (no content)."""
+    if not _ai_limiter.check(f"ai:{user['id']}"):
+        raise HTTPException(status_code=429, detail="AI assist rate limit exceeded; wait a minute")
+    if not db.ai_quota_take(user["id"], ai_assist.daily_quota()):
+        raise HTTPException(status_code=429, detail="Daily AI assist quota reached")
+    status, usage = "ok", {"input_tokens": 0, "output_tokens": 0}
+    try:
+        payload, usage = fn()
+        if payload.get("called") is False:
+            status = "skipped"
+        return payload
+    except ai_assist.AIError as exc:
+        status, usage = exc.kind, exc.usage
+        raise HTTPException(status_code=exc.status, detail=exc.detail)
+    except Exception as exc:
+        status = "error"
+        log.error("AI %s failed: %s", feature, type(exc).__name__)
+        raise HTTPException(status_code=502, detail="AI assist failed. Try again later.")
+    finally:
+        db.ai_usage_add_tokens(user["id"], usage["input_tokens"], usage["output_tokens"])
+        db.audit("ai_call", actor_id=user["id"], org_id=user["org_id"], target_id=eid,
+                 ip=getattr(request.state, "client_ip", None),
+                 detail=(f"feature={feature} model={ai_assist.model_name()} status={status} "
+                         f"input_tokens={usage['input_tokens']} "
+                         f"output_tokens={usage['output_tokens']}"))
+
+
+@app.get("/api/ai/status")
+def ai_status(engagement_id: str | None = None, user: dict = Depends(auth.current_user)):
+    """Whether AI assist is available, for the UI to show/hide its controls."""
+    configured = ai_assist.globally_enabled()
+    out = {"configured": configured, "engagement_enabled": False,
+           "notices": ai_assist.NOTICES}
+    if engagement_id:
+        eng = db.get_engagement(engagement_id, user["org_id"])
+        if not eng:
+            raise HTTPException(status_code=404, detail="Engagement not found")
+        out["engagement_enabled"] = bool(eng.get("ai_assist_enabled"))
+    if configured:
+        out["model"] = ai_assist.model_name()
+        out["quota"] = {"limit": ai_assist.daily_quota(),
+                        "used": db.ai_usage_today(user["id"])["calls"]}
+        out["limits"] = {"text_chars": ai_assist.max_text_chars(),
+                         "pdf_bytes": ai_assist.max_pdf_bytes()}
+    return out
+
+
+@app.put("/api/ai/engagements/{eid}")
+def ai_set_engagement(eid: str, body: AiToggleIn, request: Request,
+                      user: dict = Depends(auth.require_role("operator"))):
+    """The per-engagement switch. Off until someone turns it on: sending a
+    client's data to a third party has to be a deliberate, recorded choice."""
+    if not db.update_engagement(eid, user["org_id"], {"ai_assist_enabled": body.enabled}):
+        raise HTTPException(status_code=404, detail="Engagement not found")
+    db.audit("ai_assist_enabled" if body.enabled else "ai_assist_disabled",
+             actor_id=user["id"], org_id=user["org_id"], target_id=eid,
+             ip=getattr(request.state, "client_ip", None))
+    return {"engagement_id": eid, "engagement_enabled": body.enabled}
+
+
+def _engagement_accepts(field: str, value) -> bool:
+    """Would the normal engagement save accept this value for this field?"""
+    try:
+        EngagementIn.model_validate({"name": "x", field: value})
+        return True
+    except ValidationError:
+        return False
+
+
+@app.post("/api/ai/roe-parse")
+def ai_roe_parse(
+    request: Request,
+    engagement_id: str = Form(..., max_length=64),
+    text: str | None = Form(default=None),
+    file: UploadFile | None = File(default=None),
+    user: dict = Depends(auth.require_role("operator")),
+):
+    """Propose a structured scope from a pasted RoE/SoW or an uploaded PDF.
+    Returns a proposal with source quotes; saves nothing."""
+    _ai_engagement(engagement_id, user)
+    pdf = pdf_text = None
+    if file is not None and (file.filename or file.size):
+        if text and text.strip():
+            raise HTTPException(status_code=400, detail="Send pasted text or a PDF, not both")
+        cap = ai_assist.max_pdf_bytes()
+        pdf = file.file.read(cap + 1)
+        if len(pdf) > cap:
+            raise HTTPException(status_code=413,
+                                detail=f"PDF too large (max {cap // 1024} KiB)")
+        if not pdf:
+            raise HTTPException(status_code=400, detail="Empty file")
+        # Trust the bytes, not the filename or the client's Content-Type.
+        if not ai_assist.looks_like_pdf(pdf):
+            raise HTTPException(status_code=415,
+                                detail="Only PDF uploads are accepted; paste plain text instead")
+        try:
+            pdf_text = ai_assist.pdf_text(pdf)
+        except ai_assist.PdfRejected as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        text = None
+    else:
+        cap = ai_assist.max_text_chars()
+        if text is None or len(text.strip()) < ai_assist.MIN_TEXT_CHARS:
+            raise HTTPException(status_code=400,
+                                detail="Paste the RoE / SoW text or upload a PDF")
+        if len(text) > cap:
+            raise HTTPException(status_code=413,
+                                detail=f"Text too long (max {cap} characters)")
+        text = ai_assist.clean_text(text, cap)
+
+    def run():
+        result, usage = ai_assist.parse_roe(
+            text=text, pdf=pdf, pdf_extracted=pdf_text,
+            known_technique_ids=set(_PLAYS_BY_ID))
+        # Proposed values must pass the same validators as hand-entered ones.
+        prop = result["proposal"]
+        for key in ("in_scope_targets", "out_of_scope", "scope_platforms",
+                    "restrictions", "forbidden_technique_ids"):
+            kept = [it for it in prop[key] if _engagement_accepts(key, [it["value"]])]
+            result["dropped"] += len(prop[key]) - len(kept)
+            prop[key] = kept
+        for key in ("time_budget_hours", "objective", "box_type", "authorization_ref"):
+            if prop[key] is not None and not _engagement_accepts(key, prop[key]["value"]):
+                prop[key] = None
+                result["dropped"] += 1
+        return result, usage
+
+    return _ai_run(request, user, engagement_id, "roe_parse", run)
+
+
+@app.post("/api/ai/finding-writeup")
+def ai_finding_writeup(body: AiFindingIn, request: Request,
+                       user: dict = Depends(auth.require_role("operator"))):
+    """Draft description / impact / remediation for a logged finding. The draft
+    is returned, not saved; the user accepts it through the finding editor."""
+    finding = db.get_finding(body.finding_id, user["org_id"])
+    if not finding:
+        raise HTTPException(status_code=404, detail="Finding not found")
+    eid = finding.get("engagement_id")
+    if not eid:
+        raise HTTPException(status_code=400,
+                            detail="Attach the finding to an engagement to use AI assist")
+    eng = _ai_engagement(eid, user)
+    return _ai_run(request, user, eid, "finding_writeup",
+                   lambda: ai_assist.draft_writeup(finding, eng, _pb_map()))
+
+
+@app.post("/api/ai/plan-notes")
+def ai_plan_notes(body: AiEngagementIn, request: Request,
+                  user: dict = Depends(auth.require_role("operator"))):
+    """Rationale per step and detection notes per technique for the saved plan."""
+    eng = _ai_engagement(body.engagement_id, user)
+    steps = [s for s in eng.get("plan") or [] if s.get("tid") in _pb_map()]
+    if not steps:
+        raise HTTPException(status_code=400, detail="Save a plan with at least one step first")
+    if len(steps) > ai_assist.MAX_PLAN_STEPS:
+        raise HTTPException(status_code=413,
+                            detail=f"Plan too long for AI notes (max {ai_assist.MAX_PLAN_STEPS} steps)")
+    return _ai_run(request, user, body.engagement_id, "plan_notes",
+                   lambda: ai_assist.plan_notes(eng, _pb_map()))
+
+
+@app.post("/api/ai/scan-plays")
+def ai_scan_plays(body: AiEngagementIn, request: Request,
+                  user: dict = Depends(auth.require_role("operator"))):
+    """Suggest playbook entries worth planning next for imported scan findings,
+    filtered in code against the engagement's restrictions and out-of-scope list."""
+    eng = _ai_engagement(body.engagement_id, user)
+    findings = db.list_findings(user["org_id"], engagement_id=body.engagement_id)
+    if not any(ai_assist.is_imported(f) for f in findings):
+        raise HTTPException(status_code=400,
+                            detail="No imported scanner findings on this engagement")
+    return _ai_run(request, user, body.engagement_id, "scan_plays",
+                   lambda: ai_assist.suggest_plays(eng, findings, DEFAULT_PLAYBOOK))
 
 
 # Serve the web UI last, so it never shadows the /api routes above.

@@ -60,7 +60,8 @@ def build_report(eng: dict, pb: dict) -> dict:
             "id", "name", "client", "authorization_ref", "objective", "box_type", "status")},
         "roe": {k: eng.get(k) for k in (
             "scope_platforms", "in_scope_targets", "out_of_scope", "restrictions",
-            "time_budget_hours")},
+            "forbidden_technique_ids", "roe_notes", "time_budget_hours")},
+        "ai_plan_notes": _plan_notes(eng, pb),
         "coverage": {
             "total_steps": total, "steps_worked": worked,
             "coverage_pct": round(100.0 * worked / total, 1) if total else 0.0,
@@ -73,6 +74,27 @@ def build_report(eng: dict, pb: dict) -> dict:
         },
         "steps": steps,
     }
+
+
+def _plan_notes(eng: dict, pb: dict) -> dict | None:
+    """AI-drafted plan notes the team chose to keep, re-checked against the
+    current plan so a note can only ever refer to one of its techniques."""
+    notes = eng.get("ai_plan_notes") or {}
+    plan = eng.get("plan", [])
+    index = {s.get("uid"): i for i, s in enumerate(plan)}
+    tids = {s.get("tid") for s in plan}
+    steps = [{"step": index[s["uid"]] + 1, "tid": s["tid"],
+              "name": pb.get(s["tid"], {}).get("name"), "rationale": s.get("rationale")}
+             for s in notes.get("steps") or []
+             if s.get("uid") in index and plan[index[s["uid"]]].get("tid") == s.get("tid")]
+    dets = [{"technique_id": d["technique_id"],
+             "name": pb.get(d["technique_id"], {}).get("name"),
+             "telemetry": d.get("telemetry") or [], "detections": d.get("detections") or []}
+            for d in notes.get("detections") or [] if d.get("technique_id") in tids]
+    if not steps and not dets:
+        return None
+    return {"steps": sorted(steps, key=lambda s: s["step"]), "detections": dets,
+            "generated_at": notes.get("generated_at"), "model": notes.get("model")}
 
 
 def render_markdown(rep: dict) -> str:
@@ -89,8 +111,11 @@ def render_markdown(rep: dict) -> str:
             "## Rules of engagement", "",
             f"- **In-scope platforms:** {_join(roe.get('scope_platforms'))}",
             f"- **In-scope targets:** {_join(roe.get('in_scope_targets'))}",
+            f"- **Out of scope:** {_join(roe.get('out_of_scope'))}",
+            f"- **Forbidden techniques:** {_join(roe.get('forbidden_technique_ids'))}",
             f"- **Restrictions:** {_join(roe.get('restrictions')) or 'None'}",
-            f"- **Time budget:** {roe.get('time_budget_hours') or '—'} h", "",
+            f"- **Time budget:** {roe.get('time_budget_hours') or '—'} h",
+            *([f"- **RoE notes:** {roe.get('roe_notes')}"] if roe.get("roe_notes") else []), "",
             "## Execution coverage", "",
             f"- **Coverage:** {cov['coverage_pct']}% ({cov['steps_worked']} of {cov['total_steps']} steps worked)"]
     bo = rep["summary"]["by_outcome"]
@@ -109,6 +134,11 @@ def render_markdown(rep: dict) -> str:
             if cvss is not None:
                 head += f" (CVSS {cvss})"
             out.append(head)
+            drafted = [k for k in ("description", "impact", "remediation")
+                       if k in (f.get("ai_drafted_fields") or [])]
+            if drafted:
+                out.append("- *AI-drafted (not yet edited): "
+                           + ", ".join(k.title() for k in drafted) + "*")
             for label, key in (("Status", "status"), ("Affected assets", "affected_assets"),
                                ("Description", "description"), ("Impact", "impact"),
                                ("Reproduction", "reproduction"), ("Remediation", "remediation"),
@@ -123,6 +153,19 @@ def render_markdown(rep: dict) -> str:
                 out.append("- **Evidence:** " + _join(
                     [f"{e.get('filename','?')} (sha256 {str(e.get('sha256',''))[:12]}…)" for e in ev]))
             out.append("")
+
+    notes = rep.get("ai_plan_notes")
+    if notes:
+        out += ["", "## Plan rationale and detection notes (AI-drafted)", "",
+                "*Drafted by an AI assistant and kept by the team; review before relying on it.*", ""]
+        for s in notes.get("steps") or []:
+            out.append(f"- **Step {s['step']} · {s['tid']} {s.get('name') or ''}:** {s.get('rationale')}")
+        for d in notes.get("detections") or []:
+            out.append(f"- **Detection · {d['technique_id']} {d.get('name') or ''}**")
+            if d.get("telemetry"):
+                out.append(f"  - Telemetry: {'; '.join(map(str, d['telemetry']))}")
+            if d.get("detections"):
+                out.append(f"  - Detections: {'; '.join(map(str, d['detections']))}")
 
     out += ["", "## Execution log", ""]
     if not rep["steps"]:
