@@ -15,3 +15,8 @@ siege.db
 
 # Local evidence file store (never commit engagement evidence)
 evidence_store/
+
+# Local environment files (may hold keys); .env.example is the template
+.env
+.env.*
+!.env.example

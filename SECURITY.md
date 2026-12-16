@@ -61,6 +61,68 @@ app is usable but never open:
 | `SIEGE_EVIDENCE_DIR` | Directory for uploaded evidence files (encrypted at rest, 0600). | `evidence_store/` next to the app |
 | `SIEGE_MAX_EVIDENCE_BYTES` | Max size of a single evidence upload. | `26214400` (25 MiB) |
 
+## AI assist
+
+Optional LLM drafting (`server/ai_assist.py`), **off by default**. It is the only
+feature that sends engagement data to a third party (Anthropic), so it is gated
+twice and built on the assumption that both its input and its output are hostile.
+
+- **Two switches.** Nothing calls the API unless `ANTHROPIC_API_KEY` is set and
+  `SIEGETOWER_AI_ENABLED` is on; otherwise the `/api/ai/*` routes return
+  `503 AI assist not configured` and the UI hides the buttons. Each engagement
+  then has its own switch, off until an operator turns it on (audited as
+  `ai_assist_enabled` / `ai_assist_disabled`); the ordinary engagement save
+  cannot change it. Leave it off for engagements whose NDA forbids third-party
+  processing.
+- **Access control.** Every route requires a session, the operator role (status
+  is readable by any role), and an engagement inside the caller's organization.
+  Calls are rate-limited per user and counted against a per-user daily quota.
+- **Untrusted input.** RoE documents, imported scanner findings and operator
+  notes can contain text aimed at the model. They are sent in the user turn
+  inside a tag named with a per-request random nonce, the system prompt states
+  they are data and never instructions, and the model has no tools — the worst
+  a successful injection can do is change the text of a draft a human reviews.
+- **Untrusted output.** Replies must match a fixed JSON schema. Quotes are
+  checked against the submitted document (unfound ones are marked "unverified"
+  and start unticked); technique IDs, step numbers and finding references are
+  checked against what was sent and dropped if invented; proposed scope values
+  must pass the same validators as typed input; restrictions, forbidden
+  techniques and out-of-scope targets are enforced in code with the planner's
+  own filter. Text is stripped of control characters, escaped by `esc()` in the
+  web UI and in PDF export, and never saved or applied automatically.
+- **Data minimisation.** Not sent: credentials, session data, the API key,
+  user/operator names, client and engagement names, asset lists, evidence files
+  or their names. Free-text notes pass through a pattern-based redaction of
+  passwords, hashes, tokens and keys first. Two limits to know: redaction is
+  best-effort (a secret with no recognisable shape or label gets through), and
+  an uploaded RoE **PDF is sent unredacted**. The UI states what each button
+  sends before it sends it.
+- **Uploads.** The RoE parser accepts pasted text (length-limited) or a PDF
+  only: checked by magic bytes, size-limited, at most 100 pages, encrypted or
+  unreadable files rejected.
+- **Audit and failure.** Each call writes an `ai_call` audit entry with user,
+  engagement, feature, model, outcome and token counts — never content. The
+  client has a timeout; API errors, refusals ("the assistant declined") and
+  malformed replies return a short message and change nothing.
+- **Scope of output.** The system prompt restricts the model to planning and
+  documentation: no exploit code, payloads or commands.
+
+| Variable | Purpose | Default |
+| --- | --- | --- |
+| `ANTHROPIC_API_KEY` | Your Anthropic API key. Required for AI assist. | *(unset — AI assist off)* |
+| `SIEGETOWER_AI_ENABLED` | Set to `1` to enable AI assist for the install. | *(off)* |
+| `SIEGETOWER_LLM_MODEL` | Model ID. | `claude-opus-5-5` |
+| `SIEGETOWER_AI_DAILY_QUOTA` | AI calls per user per UTC day. | `50` |
+| `SIEGETOWER_AI_RATE_PER_MIN` | AI calls per user per minute. | `6` |
+| `SIEGETOWER_AI_TIMEOUT_SECONDS` | Timeout for one API call. | `120` |
+| `SIEGETOWER_AI_MAX_TEXT_CHARS` | Max pasted RoE length. | `60000` |
+| `SIEGETOWER_AI_MAX_PDF_BYTES` | Max RoE PDF size. | `5242880` (5 MiB) |
+
+The rate limit is in-process (single worker), like the app's other limiters; the
+daily quota is stored in the database. Your organization's agreement with
+Anthropic governs retention of what is sent — check it against client NDAs
+before switching an engagement on.
+
 ## Deployment checklist
 
 1. Generate and set `SIEGE_ENCRYPTION_KEY`; store it in a secrets manager, not in
