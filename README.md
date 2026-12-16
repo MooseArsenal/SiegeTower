@@ -53,7 +53,9 @@ python -m siege_tower.cli --objective domain_admin --box grey
 ```
 
 Engagements you save are stored in a local SQLite file (`siege.db`, git-ignored) —
-it never leaves your machine and holds only what you type.
+it never leaves your machine and holds only what you type. The one exception is
+the optional [AI assist](#ai-assist-optional-off-by-default), which is off unless
+you configure it and switch it on for an engagement.
 
 ## What you get
 
@@ -90,6 +92,50 @@ it never leaves your machine and holds only what you type.
 
   ![Field report: the attack-path graph and ATT&CK coverage heatmap over the engagement overview, with Markdown, DOCX, PDF, ATT&CK layer and share-link exports](docs/screenshots/report.png)
 
+## AI assist (optional, off by default)
+
+Siege Tower can ask Anthropic's Claude to draft four things for a consultant to
+review. It is a drafting aid: nothing it returns is saved until you apply it and
+save, and it never produces exploit code, payloads or commands.
+
+| Feature | Where | What is sent to Anthropic |
+| --- | --- | --- |
+| **RoE / SoW parser** — proposes in/out-of-scope targets, platforms, restrictions, forbidden techniques, testing windows and contact roles, each with the sentence it came from | Scope screen | The pasted text with secrets and email addresses redacted, or the uploaded PDF **as-is** (a PDF cannot be redacted) |
+| **Finding write-up** — drafts description / impact / remediation | Findings editor | The finding's title, severity, CVSS score, CWE, ATT&CK IDs, description and reproduction text, plus outcomes and notes of plan steps for the same techniques, with secrets redacted |
+| **Plan rationale + detection notes** — why each step is in the plan, and the telemetry/detections defenders should expect per technique | Execute screen | The plan's ATT&CK technique IDs with playbook text, plus objective, box type, platforms and restrictions |
+| **Scan → candidate plays** — which initial-access playbook entries imported scanner findings point to | Findings panel | Imported findings' title, severity, CWE, tags and description (secrets redacted), plus the playbook entries the engagement's rules allow |
+
+Never sent: credentials, session tokens, the API key, user or operator names, the
+client name, engagement name, target/asset lists (outside an RoE document you
+choose to submit), evidence files or evidence file names.
+
+**Turning it on** takes three deliberate steps:
+
+```bash
+pip install -e ".[server,ai]"
+export ANTHROPIC_API_KEY="..."        # your own key
+export SIEGETOWER_AI_ENABLED=1
+```
+
+Then, per engagement, tick **Allow AI assist for this engagement** on the Scope
+screen (operators and admins only; the change is audited). Every engagement
+starts with it off, so an engagement under a strict client NDA simply stays off.
+
+**Turning it off**: unset `SIEGETOWER_AI_ENABLED` (or the key) to disable it for
+the whole install — the AI buttons disappear and the endpoints answer
+`503 AI assist not configured`. Untick the box to disable it for one engagement.
+
+Safeguards, in brief: the model is given no tools and must answer in a fixed
+JSON schema; documents, scanner output and notes are passed as delimited data
+and the model is told they are never instructions; every quote is checked
+against the document and flagged "unverified" if not found; technique and
+finding IDs are checked against what was sent; proposed scope goes through the
+same validation as typed scope; restrictions and out-of-scope targets are
+enforced in code; calls are rate-limited, capped per user per day, and written
+to the audit log with token counts but no content. Secret redaction is
+pattern-based and best-effort — read what you paste. See
+[SECURITY.md](SECURITY.md#ai-assist) and [`.env.example`](.env.example).
+
 ## Project structure
 
 ```
@@ -100,6 +146,7 @@ siege_tower/        # the planning engine — zero dependencies, importable anyw
   engine.py         #   the deterministic capability-graph planner
   cli.py            #   standalone command-line interface
 server/             # a thin FastAPI app wrapping the engine (SQLite persistence)
+  ai_assist.py      #   optional LLM drafting (off by default; see "AI assist")
 web/                # the planner UI (fetches from the server; no build step)
 integrations/bulwark/   # how to embed the engine in a larger platform
 tests/              # engine + API tests
@@ -125,6 +172,12 @@ All endpoints are planning/documentation only — none execute anything or conta
 | `POST/GET` | `/api/evidence` (+`/{id}/download`) | upload / fetch evidence (hashed, encrypted) |
 | `GET`  | `/api/cvss?vector=...` | CVSS v3.1 score + severity |
 | `GET/PUT` `POST/DELETE` | `/api/branding` (+`/logo`) | org report branding: colours, company, footer, logo (admin) |
+| `GET`  | `/api/ai/status?engagement_id=` | is AI assist configured / on for this engagement; what each feature sends |
+| `PUT`  | `/api/ai/engagements/{id}` | per-engagement AI assist switch (operator, audited) |
+| `POST` | `/api/ai/roe-parse` | RoE/SoW text or PDF → proposed scope with source quotes (not saved) |
+| `POST` | `/api/ai/finding-writeup` | finding → draft description / impact / remediation (not saved) |
+| `POST` | `/api/ai/plan-notes` | saved plan → step rationale + detection notes (not saved) |
+| `POST` | `/api/ai/scan-plays` | imported scan findings → candidate initial-access plays (not saved) |
 
 ## Keeping the playbook current
 
