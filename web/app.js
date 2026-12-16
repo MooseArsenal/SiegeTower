@@ -370,8 +370,8 @@ function renderExecPanel(){
         <div class="dfield"><label>Outcome</label>
           <div class="oc-choice">${OUTCOMES.map(o=>`<button class="oc-btn" data-oc="${o}" aria-pressed="${l.outcome===o}">${OUTCOME_LABEL[o]}</button>`).join('')}</div></div>
         <div class="stamp-row dfield">
-          <div class="stamp"><div class="sl">Started</div><div class="sv"><span id="tsStart">${l.startedAt||'—'}</span><button id="btnStart" type="button">stamp now</button></div></div>
-          <div class="stamp"><div class="sl">Completed</div><div class="sv"><span id="tsDone">${l.completedAt||'—'}</span><button id="btnDone" type="button">stamp now</button></div></div>
+          <div class="stamp"><div class="sl">Started</div><div class="sv"><span id="tsStart">${esc(l.startedAt||'—')}</span><button id="btnStart" type="button">stamp now</button></div></div>
+          <div class="stamp"><div class="sl">Completed</div><div class="sv"><span id="tsDone">${esc(l.completedAt||'—')}</span><button id="btnDone" type="button">stamp now</button></div></div>
         </div>
         <div class="dfield"><label>Operator</label><input id="dOperator" value="${esc(l.operator)}" placeholder="Who ran this step" autocomplete="off"></div>
         <div class="dfield"><label>Notes — what happened</label><textarea id="dNotes" rows="3" placeholder="Observations, what worked, deviations…">${esc(l.notes)}</textarea></div>
@@ -601,8 +601,8 @@ function openReport(){
       <div class="lx">${p.technique_id} · ${TACTIC_LABEL[p.tactic]||p.tactic}${extra?' · '+extra:''}</div>
       ${l.notes?`<div style="font-size:12.5px;color:var(--ink-soft);margin-top:3px">${esc(l.notes)}</div>`:''}</div>
       <span class="pill">${OUTCOME_LABEL[oc]}</span></div>`;}).join('');
-  const plats=[...state.platforms].map(titleCase).join(', ')||'—';
-  const rests=[...state.restrictions].map(titleCase).join(', ')||'None';
+  const plats=esc([...state.platforms].map(titleCase).join(', ')||'—');
+  const rests=esc([...state.restrictions].map(titleCase).join(', ')||'None');
   const tacts=new Set(state.plan.map(s=>PB[s.tid]&&PB[s.tid].tactic)); tacts.delete(undefined);
   $('#reportBody').innerHTML=`
     <h3>Attack path</h3>
@@ -625,8 +625,8 @@ function openReport(){
       <div class="ri"><div class="rk">Engagement</div><div class="rv">${esc($('#fName').value)||'—'}</div></div>
       <div class="ri"><div class="rk">Client</div><div class="rv">${esc($('#fClient').value)||'—'}</div></div>
       <div class="ri"><div class="rk">Authorization</div><div class="rv">${esc($('#fAuth').value)||'—'}</div></div>
-      <div class="ri"><div class="rk">Objective</div><div class="rv">${titleCase(state.objective)}</div></div>
-      <div class="ri"><div class="rk">Box type</div><div class="rv">${titleCase(state.box)}</div></div>
+      <div class="ri"><div class="rk">Objective</div><div class="rv">${esc(titleCase(state.objective))}</div></div>
+      <div class="ri"><div class="rk">Box type</div><div class="rv">${esc(titleCase(state.box))}</div></div>
       <div class="ri"><div class="rk">Plan source</div><div class="rv">${state.seededFrom?esc(state.seededFrom):'Custom build'}</div></div>
     </div>
     <h3>Rules of engagement</h3>
@@ -1326,11 +1326,12 @@ async function boot(){
   // Single sign-on redirect lands with the token (or an error) in the fragment.
   const h=location.hash||'';
   if(h.indexOf('sso=')>=0){
-    const tok=h.split('sso=')[1].split('&')[0];
+    const code=h.split('sso=')[1].split('&')[0];
     history.replaceState(null,'',location.pathname);
-    if(tok){ setToken(tok);
-      try{ const r=await fetch('/api/auth/me',{headers:{'Authorization':'Bearer '+tok}});
-        if(r.ok){ CURRENT_USER=await r.json(); await startApp(); return; } }catch(e){}
+    if(code){
+      try{ const r=await fetch('/api/auth/sso/exchange',{method:'POST',credentials:'same-origin',
+            headers:{'Content-Type':'application/json'},body:JSON.stringify({code})});
+        if(r.ok){ const d=await r.json(); setToken(d.token); CURRENT_USER=d.user; await startApp(); return; } }catch(e){}
       setToken(null);
     }
   } else if(h.indexOf('sso_error')>=0){
