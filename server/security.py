@@ -210,6 +210,11 @@ class RateLimiter:
             if len(hits) >= self.limit:
                 return False
             hits.append(now)
+            # Keys are attacker-influenced (IPs, usernames): drop idle ones so
+            # the table can't grow without bound.
+            if len(self._hits) > 10_000:
+                for k in [k for k, v in self._hits.items() if not v or v[-1] < cutoff]:
+                    del self._hits[k]
             return True
 
 
@@ -258,35 +263,92 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
         return response
 
 
-class BodySizeLimitMiddleware(BaseHTTPMiddleware):
+class _BodyTooLarge(Exception):
+    pass
+
+
+class BodySizeLimitMiddleware:
     """Reject oversized request bodies before they are parsed or stored.
 
     Paths under ``upload_prefixes`` get the larger ``upload_max_bytes`` cap so
     evidence file uploads aren't rejected by the small default body limit.
+
+    The cap is enforced on the bytes actually received, not just the declared
+    Content-Length, so a chunked request (which has no Content-Length) can't
+    stream an unbounded body into memory or the multipart spool before auth.
     """
 
     def __init__(self, app, max_bytes: int, upload_prefixes: tuple = (),
                  upload_max_bytes: int | None = None) -> None:
-        super().__init__(app)
+        self.app = app
         self.max_bytes = max_bytes
         self.upload_prefixes = upload_prefixes
         self.upload_max_bytes = upload_max_bytes or max_bytes
 
-    async def dispatch(self, request: Request, call_next):
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
         cap = self.max_bytes
-        path = request.url.path
+        path = scope.get("path", "")
         if any(path.startswith(p) for p in self.upload_prefixes):
             cap = self.upload_max_bytes
-        cl = request.headers.get("content-length")
+        headers = dict(scope.get("headers") or [])
+        cl = headers.get(b"content-length")
         if cl is not None:
             try:
-                if int(cl) > cap:
-                    return JSONResponse(
-                        {"detail": "Request body too large"}, status_code=413
-                    )
+                too_big = int(cl) > cap
             except ValueError:
-                return JSONResponse({"detail": "Invalid Content-Length"}, status_code=400)
-        return await call_next(request)
+                await JSONResponse({"detail": "Invalid Content-Length"},
+                                   status_code=400)(scope, receive, send)
+                return
+            if too_big:
+                await JSONResponse({"detail": "Request body too large"},
+                                   status_code=413)(scope, receive, send)
+                return
+
+        seen = 0
+        started = False
+        exceeded = False
+
+        async def reject():
+            nonlocal started
+            if not started:
+                started = True
+                await JSONResponse({"detail": "Request body too large"},
+                                   status_code=413)(scope, receive, send)
+
+        async def counting_receive():
+            nonlocal seen, exceeded
+            message = await receive()
+            if message["type"] == "http.request":
+                seen += len(message.get("body", b""))
+                if seen > cap:
+                    exceeded = True
+                    raise _BodyTooLarge()
+            return message
+
+        async def tracking_send(message):
+            nonlocal started
+            if exceeded:
+                # The framework turns our abort into its own error response;
+                # answer 413 instead and drop whatever it tries to send.
+                await reject()
+                return
+            if message["type"] == "http.response.start":
+                started = True
+            await send(message)
+
+        try:
+            await self.app(scope, counting_receive, tracking_send)
+        except _BodyTooLarge:
+            await reject()
+        except BaseException as exc:  # an ExceptionGroup wrapping our signal
+            inner = getattr(exc, "exceptions", None)
+            if inner and all(isinstance(e, _BodyTooLarge) for e in inner):
+                await reject()
+                return
+            raise
 
 
 def _main(argv: list[str]) -> int:

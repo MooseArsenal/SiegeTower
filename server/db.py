@@ -35,6 +35,8 @@ _DB_PATH = os.environ.get(
 
 # Session lifetime; refreshed on use (sliding expiry).
 SESSION_TTL = timedelta(hours=int(os.environ.get("SIEGE_SESSION_TTL_HOURS", "12")))
+# Hard cap: a session can slide forward on use, but never live longer than this.
+SESSION_MAX_AGE = timedelta(days=int(os.environ.get("SIEGE_SESSION_MAX_DAYS", "7")))
 
 _ENC = Encryptor()
 
@@ -175,6 +177,11 @@ def init_db() -> None:
         user_cols = [r[1] for r in c.execute("PRAGMA table_info(users)").fetchall()]
         if "must_change_password" not in user_cols:
             c.execute("ALTER TABLE users ADD COLUMN must_change_password INTEGER NOT NULL DEFAULT 0")
+        if "sso_subject" not in user_cols:
+            # "<issuer>|<sub>" — the immutable IdP identity an account is bound to.
+            c.execute("ALTER TABLE users ADD COLUMN sso_subject TEXT")
+        c.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_users_sso ON users(sso_subject) "
+                  "WHERE sso_subject IS NOT NULL")
 
 
 # ── Orgs & users ─────────────────────────────────────────────────
@@ -258,6 +265,25 @@ def get_user_by_username(username: str) -> dict | None:
     return _user_row(row)
 
 
+def get_user_by_sso_subject(subject: str) -> dict | None:
+    with _conn() as c:
+        row = c.execute("SELECT * FROM users WHERE sso_subject=?", (subject,)).fetchone()
+    return _user_row(row)
+
+
+def find_users_by_email(email: str) -> list[dict]:
+    with _conn() as c:
+        rows = c.execute(
+            "SELECT * FROM users WHERE email IS NOT NULL AND lower(email)=lower(?)", (email,)
+        ).fetchall()
+    return [_user_row(r) for r in rows]
+
+
+def set_sso_subject(uid: str, subject: str) -> None:
+    with _conn() as c:
+        c.execute("UPDATE users SET sso_subject=? WHERE id=?", (subject, uid))
+
+
 def list_users(org_id: str) -> list[dict]:
     with _conn() as c:
         rows = c.execute(
@@ -332,6 +358,7 @@ def _user_row(row: sqlite3.Row | None) -> dict | None:
         "is_active": bool(row["is_active"]), "created_at": row["created_at"],
         "last_login_at": row["last_login_at"], "password_hash": row["password_hash"],
         "must_change_password": bool(row["must_change_password"]),
+        "sso_subject": row["sso_subject"] if "sso_subject" in row.keys() else None,
     }
 
 
@@ -359,7 +386,8 @@ def resolve_session(token: str) -> dict | None:
         row = c.execute("SELECT * FROM sessions WHERE token_hash=?", (th,)).fetchone()
         if not row:
             return None
-        if datetime.fromisoformat(row["expires_at"]) < now:
+        if (datetime.fromisoformat(row["expires_at"]) < now
+                or datetime.fromisoformat(row["created_at"]) + SESSION_MAX_AGE < now):
             c.execute("DELETE FROM sessions WHERE token_hash=?", (th,))
             return None
         c.execute(
@@ -443,6 +471,18 @@ def delete_engagement(eid: str, org_id: str) -> bool:
             (_now(), eid, org_id),
         )
         return cur.rowcount > 0
+
+
+def evidence_ids_for_engagement(eid: str, org_id: str) -> list[str]:
+    """Every evidence id attached to an engagement or one of its findings
+    (including soft-deleted rows) — so a purge can erase the stored files too."""
+    with _conn() as c:
+        rows = c.execute(
+            """SELECT id FROM evidence WHERE org_id=? AND (engagement_id=? OR finding_id IN
+                 (SELECT id FROM findings WHERE org_id=? AND engagement_id=?))""",
+            (org_id, eid, org_id, eid),
+        ).fetchall()
+    return [r["id"] for r in rows]
 
 
 def purge_engagement(eid: str, org_id: str) -> bool:
