@@ -57,7 +57,7 @@ NOT_CONFIGURED = "AI assist not configured"
 DECLINED = "The assistant declined this request. Nothing was changed."
 
 _TRUE = {"1", "true", "yes", "on"}
-_MODEL_RE = re.compile(r"^[A-Za-z0-9._:@/-]{1,100}$")
+_MODEL_RE = re.compile(r"^[A-Za-z0-9._:/-]{1,100}$")
 TECHNIQUE_ID_RE = re.compile(r"^T\d{4}(?:\.\d{3})?$")
 
 # What leaves the box, per feature — shown to the user before each call.

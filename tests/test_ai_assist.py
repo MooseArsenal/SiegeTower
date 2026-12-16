@@ -633,6 +633,12 @@ def test_kept_plan_notes_are_validated_and_pruned_on_save_and_escaped_in_exports
     eng = on.c.put(f"/api/engagements/{eid}", headers=h,
                    json={"plan": [{"uid": "s1", "tid": "T1190"}]}).json()
     assert eng["ai_plan_notes"]["detections"] == []
+    # A plan that reuses a step id still keeps notes for every technique in it.
+    eng = on.c.put(f"/api/engagements/{eid}", headers=h, json={
+        "plan": [{"uid": "s1", "tid": "T1190"}, {"uid": "s1", "tid": "T1078"}],
+        "ai_plan_notes": notes}).json()
+    assert [d["technique_id"] for d in eng["ai_plan_notes"]["detections"]] == ["T1078"]
+    assert [s["tid"] for s in eng["ai_plan_notes"]["steps"]] == ["T1190"]
     # Internal notes are not part of the public share JSON.
     tok = on.c.post(f"/api/engagements/{eid}/shares", headers=h, json={}).json()["token"]
     assert "ai_plan_notes" not in on.c.get(f"/api/share/{tok}").json()

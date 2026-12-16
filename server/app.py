@@ -827,10 +827,10 @@ def _prune_plan_notes(notes: dict | None, plan: list) -> dict | None:
     plan (technique IDs are only ever shown against the plan's own)."""
     if not notes:
         return None
-    by_uid = {s.get("uid"): s.get("tid") for s in plan if isinstance(s, dict)}
-    tids = {t for t in by_uid.values() if t in _PLAYS_BY_ID}
+    slots = {(s.get("uid"), s.get("tid")) for s in plan if isinstance(s, dict)}
+    tids = {tid for _, tid in slots if tid in _PLAYS_BY_ID}
     steps = [s for s in notes.get("steps") or []
-             if s.get("tid") in tids and by_uid.get(s.get("uid")) == s.get("tid")]
+             if s.get("tid") in tids and (s.get("uid"), s.get("tid")) in slots]
     dets = [d for d in notes.get("detections") or [] if d.get("technique_id") in tids]
     if not steps and not dets:
         return None

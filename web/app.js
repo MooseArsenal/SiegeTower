@@ -46,6 +46,7 @@ const state = {
   objective:'domain_admin', box:'grey',
   platforms:new Set(['windows','active_directory']), restrictions:new Set(),
   plan:[], logs:{}, open:new Set(), seededFrom:null, palFilter:'', engagementId:null, status:'active',
+  aiPlanNotes:null,  // AI-drafted plan notes the user chose to keep (saved with the engagement)
 };
 let _uid = 1; const uid = () => 's' + (_uid++);
 const PB = {}; (SIEGE.playbook||[]).forEach(p => PB[p.technique_id] = p);
@@ -500,6 +501,8 @@ async function renderHistory(){
 function loadEngagement(h){
   state.engagementId=h.id||null;
   state.objective=h.objective||state.objective; state.box=h.box_type||state.box; state.confirmed=true;
+  // Keep new step ids clear of the ones this engagement already uses.
+  (h.plan||[]).forEach(s=>{ const m=/^s(\d+)$/.exec(s.uid||''); if(m) _uid=Math.max(_uid,(+m[1])+1); });
   state.plan=(h.plan||[]).map(s=>({uid:s.uid||uid(),tid:s.tid})); state.logs={}; state.open=new Set(); state.seededFrom=h.name;
   (h.plan||[]).forEach((s,i)=>{ const l=(h.logs||{})[s.uid]; if(l) state.logs[state.plan[i].uid]=Object.assign({outcome:undefined,operator:'',notes:'',evidence:[],targets:[],startedAt:null,completedAt:null},l); });
   state.platforms=new Set(h.scope_platforms||[]); state.restrictions=new Set(h.restrictions||[]);
@@ -509,6 +512,11 @@ function loadEngagement(h){
   $('#fName').value=h.name||''; if(h.client!=null)$('#fClient').value=h.client; if(h.authorization_ref!=null)$('#fAuth').value=h.authorization_ref;
   if(h.time_budget_hours!=null)$('#fBudget').value=h.time_budget_hours;
   if(h.in_scope_targets)$('#fTargets').value=(h.in_scope_targets||[]).join(', ');
+  $('#fOutScope').value=(h.out_of_scope||[]).join(', ');
+  $('#fForbidden').value=(h.forbidden_technique_ids||[]).join(', ');
+  $('#fRoeNotes').value=h.roe_notes||'';
+  state.aiPlanNotes=h.ai_plan_notes||null;
+  resetAiPanels(); refreshAiStatus();
   syncChips();
   $('#stepPlans').disabled=false; $('#stepBuild').disabled=false; $('#stepExecute').disabled=false;
   let i=state.plan.findIndex(s=>!RESOLVED.has(outcomeOf(s.uid))); state.execIndex=i<0?0:i;
@@ -649,24 +657,37 @@ function openReport(){
 }
 
 /* ── Persistence ──────────────────────────────────────────────── */
+const TECH_ID_RE=/^T\d{4}(\.\d{3})?$/;
 function collectEngagement(){
+  const csv=s=>($(s).value||'').split(',').map(x=>x.trim()).filter(Boolean);
   return {
     name:$('#fName').value, client:$('#fClient').value, authorization_ref:$('#fAuth').value,
     objective:state.objective, box_type:state.box,
     scope_platforms:[...state.platforms], restrictions:[...state.restrictions],
-    in_scope_targets:($('#fTargets').value||'').split(',').map(x=>x.trim()).filter(Boolean),
+    in_scope_targets:csv('#fTargets'),
+    out_of_scope:csv('#fOutScope'),
+    forbidden_technique_ids:csv('#fForbidden').map(x=>x.toUpperCase()).filter(x=>TECH_ID_RE.test(x)),
+    roe_notes:$('#fRoeNotes').value||null,
+    ai_plan_notes:state.aiPlanNotes||null,
     time_budget_hours:parseFloat($('#fBudget').value)||null,
     plan:state.plan.map(s=>({uid:s.uid,tid:s.tid})), logs:state.logs, status:state.status||'active',
   };
 }
+// Returns true when the server accepted the save.
 async function saveEngagement(){
   const note=$('#execNote'); const body=collectEngagement();
   try{
+    const isNew=!state.engagementId;
     const url='/api/engagements'+(state.engagementId?('/'+state.engagementId):'');
     const res=await api(url,{method:state.engagementId?'PUT':'POST',body:JSON.stringify(body)});
-    const data=await res.json(); if(data&&data.id) state.engagementId=data.id;
+    const data=await res.json().catch(()=>({}));
+    if(!res.ok){ if(note) note.textContent='Save rejected — check the scope fields for invalid characters.'; return false; }
+    if(data&&data.id) state.engagementId=data.id;
+    if(data) state.aiPlanNotes=data.ai_plan_notes||null;   // the server prunes notes that no longer match the plan
     if(note){ note.textContent='Saved.'; setTimeout(()=>{ if(note.textContent==='Saved.') note.textContent=''; },2500); }
-  }catch(e){ if(note) note.textContent='Save failed — is the server running?'; }
+    if(isNew) refreshAiStatus();
+    return true;
+  }catch(e){ if(note) note.textContent='Save failed — is the server running?'; return false; }
 }
 
 /* ── Navigation ───────────────────────────────────────────────── */
@@ -687,7 +708,9 @@ document.querySelectorAll('[data-goto]').forEach(b=>b.addEventListener('click',(
 }));
 $('#homeBtn').addEventListener('click',()=>go('home'));
 $('#homeBtn').addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault(); go('home');}});
-$('#newEngBtn').onclick=()=>{ state.engagementId=null; state.plan=[]; state.logs={}; state.confirmed=false; buildIntake(); syncChips(); go('intake'); };
+$('#newEngBtn').onclick=()=>{ state.engagementId=null; state.plan=[]; state.logs={}; state.confirmed=false; state.aiPlanNotes=null;
+  $('#fOutScope').value=''; $('#fForbidden').value=''; $('#fRoeNotes').value='';
+  resetAiPanels(); refreshAiStatus(); buildIntake(); syncChips(); go('intake'); };
 $('#scratchHomeBtn').onclick=()=>{ buildIntake(); syncChips(); openBuilderScratch(); };
 $('#scratchBtn').onclick=openBuilderScratch;
 $('#genBtn').onclick=()=>{ buildPlans(); go('plans'); };
@@ -828,6 +851,11 @@ function _splitCsv(s){ return (s||'').split(',').map(x=>x.trim()).filter(Boolean
 function renderFindingEditor(f){
   const ed=$('#findEditor'); const isNew=!f;
   f=f||{status:'open',severity:'',affected_assets:[],references:[],technique_ids:[],tags:[],evidence_ids:[]};
+  findState.aiDraft=null;
+  // Sections holding an accepted AI draft stay labelled until someone edits them.
+  const aiTag=k=>(f.ai_drafted_fields||[]).includes(k)?' <span class="ai-badge warn" title="Accepted from an AI draft and not edited since">AI-drafted</span>':'';
+  const aiBtn=(!isNew && AI.configured && canOperate())
+    ? `<button type="button" class="btn btn-ghost" id="fe_ai"${AI.enabled?'':' disabled title="Switch on AI assist for this engagement on the Scope screen first"'}>Draft with AI</button>` : '';
   ed.innerHTML=`
     <div class="fe-row"><div class="fe-field" style="flex:2"><label>Title</label>
       <input id="fe_title" value="${esc(f.title)}" placeholder="e.g. Unauthenticated RCE in portal"></div></div>
@@ -842,10 +870,10 @@ function renderFindingEditor(f){
     </div>
     <div class="fe-field"><label>Affected assets (comma-separated)</label>
       <input id="fe_assets" value="${esc(_csv(f.affected_assets))}" placeholder="host, url, IP"></div>
-    <div class="fe-field"><label>Description</label><textarea id="fe_desc">${esc(f.description)}</textarea></div>
-    <div class="fe-field"><label>Impact</label><textarea id="fe_impact">${esc(f.impact)}</textarea></div>
+    <div class="fe-field"><label>Description${aiTag('description')}</label><textarea id="fe_desc">${esc(f.description)}</textarea></div>
+    <div class="fe-field"><label>Impact${aiTag('impact')}</label><textarea id="fe_impact">${esc(f.impact)}</textarea></div>
     <div class="fe-field"><label>Reproduction</label><textarea id="fe_repro">${esc(f.reproduction)}</textarea></div>
-    <div class="fe-field"><label>Remediation</label><textarea id="fe_remed">${esc(f.remediation)}</textarea></div>
+    <div class="fe-field"><label>Remediation${aiTag('remediation')}</label><textarea id="fe_remed">${esc(f.remediation)}</textarea></div>
     <div class="fe-row">
       <div class="fe-field"><label>ATT&CK technique IDs (comma)</label>
         <input id="fe_tids" value="${esc(_csv(f.technique_ids))}" placeholder="T1190, T1059"></div>
@@ -863,8 +891,11 @@ function renderFindingEditor(f){
       ${isNew?'':'<button type="button" class="btn btn-ghost" id="fe_retest">Retest…</button>'}
       ${isNew?'':'<button type="button" class="btn btn-ghost" id="fe_tolib">Save to library</button>'}
       ${isNew?'':'<button type="button" class="btn btn-ghost" id="fe_del">Delete</button>'}
+      ${aiBtn}
       <span class="fe-note" id="fe_note"></span>
-    </div>`;
+    </div>
+    <div id="fe_aidraft"></div>`;
+  if($('#fe_ai')) $('#fe_ai').onclick=()=>draftFindingWithAi(f);
   // CVSS live scoring.
   const cvssIn=$('#fe_cvss');
   const scoreNow=()=>{ const v=cvssIn.value.trim(); const out=$('#fe_cvss_out');
@@ -902,6 +933,12 @@ function collectFindingForm(){
 async function saveFinding(id){
   const note=$('#fe_note'); const body=collectFindingForm();
   if(!body.title){ if(note) note.textContent='Title is required.'; return; }
+  // Label the sections that still hold an accepted AI draft word for word.
+  const dr=findState.aiDraft;
+  if(id && dr && dr.id===id){
+    const fields=['description','impact','remediation'].filter(k=>dr.fields[k] && body[k]===dr.fields[k]);
+    if(fields.length) body.ai_drafted_fields=fields;
+  }
   try{
     let res, saved;
     if(id){ res=await api('/api/findings/'+id,{method:'PUT',body:JSON.stringify(body)}); }
@@ -1299,6 +1336,258 @@ async function deleteLogo(){
   openBranding();
 }
 
+/* ── AI assist (opt-in drafting) ──────────────────────────────── */
+// Controls stay hidden unless the server reports AI assist as configured, and
+// disabled until it is switched on for the open engagement. Everything the
+// assistant returns is untrusted text: it reaches the page only through esc(),
+// .value or .textContent, and nothing is kept until the user applies it and
+// saves through the ordinary routes.
+const AI={configured:false,enabled:false,notices:{}};
+const canOperate=()=>!!CURRENT_USER && CURRENT_USER.role!=='viewer';
+let ROE_PROPOSAL=null;
+
+async function refreshAiStatus(){
+  AI.configured=false; AI.enabled=false;
+  try{
+    const q=state.engagementId?('?engagement_id='+encodeURIComponent(state.engagementId)):'';
+    const r=await api('/api/ai/status'+q);
+    if(r.ok){ const d=await r.json(); AI.configured=!!d.configured; AI.enabled=!!d.engagement_enabled; AI.notices=d.notices||{}; }
+  }catch(e){}
+  applyAiVisibility();
+}
+function applyAiVisibility(){
+  const show=AI.configured && canOperate(), live=show && AI.enabled;
+  const panel=$('#aiPanel'); if(panel) panel.hidden=!show;
+  const tg=$('#aiEngToggle'); if(tg) tg.checked=AI.enabled;
+  const box=$('#aiRoeBox'); if(box) box.hidden=!live;
+  const rn=$('#aiRoeNotice'); if(rn) rn.textContent=AI.notices.roe_parse||'';
+  ['#aiPlanBtn','#aiScanBtn'].forEach(s=>{ const b=$(s); if(!b) return; b.hidden=!show; b.disabled=!live; });
+}
+function resetAiPanels(){
+  ROE_PROPOSAL=null;
+  const r=$('#aiRoeResult'); if(r) r.innerHTML='';
+  ['#aiRoeNote','#aiEngNote'].forEach(s=>{ const n=$(s); if(n) n.textContent=''; });
+  const t=$('#aiRoeText'); if(t) t.value='';
+  const f=$('#aiRoeFile'); if(f) f.value='';
+}
+
+async function setAiForEngagement(on){
+  const note=$('#aiEngNote');
+  if(on && !confirm('Allow AI assist for this engagement?\n\nWhen you press an AI button, the data described beside it is sent to Anthropic. Leave this off if the client agreement does not allow that.')){ applyAiVisibility(); return; }
+  if(!state.engagementId) await saveEngagement();
+  if(!state.engagementId){ if(note) note.textContent='Could not save the engagement, so the setting was not changed.'; applyAiVisibility(); return; }
+  try{
+    const r=await api('/api/ai/engagements/'+encodeURIComponent(state.engagementId),{method:'PUT',body:JSON.stringify({enabled:!!on})});
+    if(note) note.textContent=r.ok?(on?'AI assist is on for this engagement.':'AI assist is off for this engagement.'):'Could not change the setting.';
+  }catch(e){ if(note) note.textContent='Could not change the setting.'; }
+  await refreshAiStatus();
+}
+
+// One AI request: say what will be sent, ask, call, and surface a plain error.
+async function aiCall(feature,path,opts,noteEl){
+  const notice=AI.notices[feature]||'Data from this engagement will be sent to Anthropic.';
+  if(!confirm(notice+'\n\nContinue?')) return null;
+  if(noteEl) noteEl.textContent='Asking the assistant…';
+  try{
+    const r=await api(path,opts);
+    const d=await r.json().catch(()=>({}));
+    if(!r.ok){ if(noteEl) noteEl.textContent=(typeof d.detail==='string'?d.detail:'AI assist request failed.'); return null; }
+    if(noteEl) noteEl.textContent='';
+    return d;
+  }catch(e){ if(noteEl) noteEl.textContent='AI assist request failed.'; return null; }
+}
+
+/* 1 — RoE / SoW → proposed scope */
+const ROE_GROUPS=[['in_scope_targets','In-scope targets'],['out_of_scope','Out-of-scope targets'],
+  ['scope_platforms','Platforms'],['restrictions','Restrictions'],['forbidden_technique_ids','Forbidden techniques']];
+const ROE_SINGLE=[['objective','Objective'],['box_type','Box type'],['time_budget_hours','Time budget (hours)'],
+  ['authorization_ref','Authorization reference']];
+const ROE_NOTES=[['testing_windows','Testing window'],['allowed_techniques','Allowed'],['forbidden_other','Forbidden'],
+  ['other_restrictions','Restriction'],['contact_roles','Contact role']];
+
+function roeItemHTML(kind,key,i,shown,it){
+  return `<label class="ai-item"><input type="checkbox" data-kind="${esc(kind)}" data-key="${esc(key)}" data-i="${esc(i)}"${it.verified?' checked':''}>
+    <span style="flex:1"><span class="av">${esc(shown)}</span><span class="aq">“${esc(it.quote)}”</span></span>
+    <span class="ai-badge ${it.verified?'ok':'warn'}">${it.verified?'quote found':'unverified'}</span></label>`;
+}
+async function runRoeParse(){
+  const note=$('#aiRoeNote');
+  if(!state.engagementId){ note.textContent='Save the engagement first.'; return; }
+  const fi=$('#aiRoeFile'), file=fi.files&&fi.files[0], text=$('#aiRoeText').value;
+  if(!file && !text.trim()){ note.textContent='Paste the document text or choose a PDF.'; return; }
+  const fd=new FormData(); fd.append('engagement_id',state.engagementId);
+  if(file) fd.append('file',file); else fd.append('text',text);
+  const d=await aiCall('roe_parse','/api/ai/roe-parse',{method:'POST',body:fd},note);
+  if(!d) return;
+  ROE_PROPOSAL=d; renderRoeProposal();
+}
+function renderRoeProposal(){
+  const d=ROE_PROPOSAL, out=$('#aiRoeResult');
+  if(!d){ out.innerHTML=''; return; }
+  const p=d.proposal||{}, n=d.notes||{};
+  const unchecked=d.source&&d.source.quote_check==='unavailable';
+  let items='';
+  ROE_GROUPS.forEach(([k,label])=>{ const list=p[k]||[]; if(!list.length) return;
+    items+=`<div class="ai-group"><h4>${esc(label)}</h4>${list.map((it,i)=>roeItemHTML('list',k,i,it.value,it)).join('')}</div>`; });
+  const singles=ROE_SINGLE.filter(([k])=>p[k]);
+  if(singles.length) items+=`<div class="ai-group"><h4>Engagement fields</h4>${singles.map(([k,label])=>roeItemHTML('single',k,0,label+': '+p[k].value,p[k])).join('')}</div>`;
+  let notes='';
+  ROE_NOTES.forEach(([k,label])=>(n[k]||[]).forEach((it,i)=>{ notes+=roeItemHTML('note',k,i,label+': '+it.value,it); }));
+  if(notes) items+=`<div class="ai-group"><h4>For the RoE notes (no structured field)</h4>${notes}</div>`;
+  out.innerHTML=`<p class="ai-notice">Proposed by the assistant — nothing has been saved. Check each item against the sentence quoted under it, tick what you accept, then apply it to the form and save.
+      Items marked “unverified” quote text that was not found in the document${unchecked?' (quotes could not be checked for this PDF)':''}; they start unticked.
+      ${d.dropped?esc(d.dropped)+' item(s) were discarded because they failed validation.':''}</p>
+    ${items||'<p class="fe-note">The assistant found nothing it could attribute to the document.</p>'}
+    <div class="ai-row">${items?'<button type="button" class="btn btn-primary" id="aiRoeApply">Apply ticked items to the form</button>':''}
+      <button type="button" class="btn btn-ghost" id="aiRoeDiscard">Discard</button>
+      <button type="button" class="btn btn-ghost" id="aiRoeSave" hidden>Save engagement</button>
+      <span class="fe-note" id="aiRoeApplyNote"></span></div>`;
+  if($('#aiRoeApply')) $('#aiRoeApply').onclick=applyRoeProposal;
+  $('#aiRoeDiscard').onclick=()=>{ ROE_PROPOSAL=null; out.innerHTML=''; };
+  $('#aiRoeSave').onclick=async()=>{ const ok=await saveEngagement();
+    $('#aiRoeApplyNote').textContent=ok?'Engagement saved.':'Save rejected — check the scope fields.'; };
+}
+// Copies the ticked items into the scope form. Saving is a separate step and
+// goes through the same validated route as hand-entered scope.
+function applyRoeProposal(){
+  const d=ROE_PROPOSAL; if(!d) return;
+  const p=d.proposal||{}, n=d.notes||{};
+  const addCsv=(sel,v)=>{ const cur=_splitCsv($(sel).value); if(!cur.includes(String(v))) cur.push(String(v)); $(sel).value=cur.join(', '); };
+  const noteLines=[]; let count=0;
+  $('#aiRoeResult').querySelectorAll('input[type=checkbox]:checked').forEach(cb=>{
+    const kind=cb.dataset.kind, k=cb.dataset.key, i=+cb.dataset.i;
+    if(kind==='list'){ const it=(p[k]||[])[i]; if(!it) return; count++;
+      if(k==='in_scope_targets') addCsv('#fTargets',it.value);
+      else if(k==='out_of_scope') addCsv('#fOutScope',it.value);
+      else if(k==='forbidden_technique_ids') addCsv('#fForbidden',it.value);
+      else if(k==='scope_platforms') state.platforms.add(it.value);
+      else if(k==='restrictions') state.restrictions.add(it.value);
+    } else if(kind==='single'){ const it=p[k]; if(!it) return; count++;
+      if(k==='objective') state.objective=it.value;
+      else if(k==='box_type') state.box=it.value;
+      else if(k==='time_budget_hours') $('#fBudget').value=it.value;
+      else if(k==='authorization_ref') $('#fAuth').value=it.value;
+    } else if(kind==='note'){ const it=(n[k]||[])[i]; if(!it) return; count++;
+      const label=(ROE_NOTES.find(x=>x[0]===k)||['',k])[1]; noteLines.push(label+': '+it.value); }
+  });
+  if(noteLines.length){ const ta=$('#fRoeNotes'); ta.value=(ta.value?ta.value.replace(/\s+$/,'')+'\n':'')+noteLines.join('\n'); }
+  buildIntake(); syncChips();
+  $('#aiRoeApplyNote').textContent=count+' item(s) copied to the form — not saved yet. Review the fields above, then save.';
+  $('#aiRoeSave').hidden=false;
+}
+
+/* 2 — finding → draft description / impact / remediation */
+async function draftFindingWithAi(f){
+  const box=$('#fe_aidraft'), note=$('#fe_note');
+  const d=await aiCall('finding_writeup','/api/ai/finding-writeup',{method:'POST',body:JSON.stringify({finding_id:f.id})},note);
+  if(!d||!d.draft||!box) return;
+  const dr=d.draft, parts=[['description','Description','#fe_desc'],['impact','Impact','#fe_impact'],['remediation','Remediation','#fe_remed']];
+  box.innerHTML=`<div class="ai-draft"><p class="ai-notice">AI draft — not saved. Read it, then use it or discard it.
+      ${d.redactions?esc(d.redactions)+' secret-looking value(s) were redacted before sending.':''}</p>
+    ${parts.map(([k,l])=>`<div class="ai-group"><h4>${esc(l)}</h4><pre>${esc(dr[k])}</pre></div>`).join('')}
+    <div class="ai-row"><button type="button" class="btn btn-primary" id="fe_ai_use">Use this draft</button>
+      <button type="button" class="btn btn-ghost" id="fe_ai_drop">Discard</button></div></div>`;
+  $('#fe_ai_drop').onclick=()=>{ box.innerHTML=''; };
+  $('#fe_ai_use').onclick=()=>{
+    const filled=parts.some(([k,l,sel])=>dr[k] && $(sel).value.trim());
+    if(filled && !confirm('Replace the current description, impact and remediation text with the draft?')) return;
+    parts.forEach(([k,l,sel])=>{ if(dr[k]) $(sel).value=dr[k]; });
+    findState.aiDraft={id:f.id,fields:dr};
+    box.innerHTML='';
+    const n2=$('#fe_note'); if(n2) n2.textContent='Draft placed in the form — not saved yet. Edit it as needed, then Save changes.';
+  };
+}
+
+/* 3 — plan → rationale per step + detection notes per technique */
+function planNotesHTML(notes){
+  const steps=(notes.steps||[]).map(s=>{ const p=PB[s.tid]||{}; const idx=state.plan.findIndex(x=>x.uid===s.uid);
+    return `<div class="ai-item"><span style="flex:1"><span class="av">${idx>=0?'Step '+(idx+1)+' · ':''}${esc(s.tid)} ${esc(p.name||'')}</span>
+      <span class="aq" style="font-style:normal">${esc(s.rationale)}</span></span></div>`; }).join('');
+  const dets=(notes.detections||[]).map(x=>{ const p=PB[x.technique_id]||{};
+    const li=a=>(a||[]).map(t=>`<li>${esc(t)}</li>`).join('');
+    return `<div class="ai-item"><span style="flex:1"><span class="av">${esc(x.technique_id)} ${esc(p.name||'')}</span>
+      <span class="aq" style="font-style:normal">Telemetry<ul>${li(x.telemetry)}</ul>Detections<ul>${li(x.detections)}</ul></span></span></div>`; }).join('');
+  return `<div class="ai-group"><h4>Why each step is in the plan</h4>${steps||'<p class="fe-note">None.</p>'}</div>
+    <div class="ai-group"><h4>What defenders should expect to see</h4>${dets||'<p class="fe-note">None.</p>'}</div>`;
+}
+function showPlanNotes(notes,kept,dropped){
+  $('#aiHeading').textContent='Plan rationale & detection notes';
+  $('#aiBody').innerHTML=`<p class="ai-notice">${kept
+      ?'AI-drafted notes kept with this engagement. They appear in the report labelled “AI-drafted”.'
+      :'Drafted by the assistant — not saved. Technique IDs were checked against this plan'+(dropped?'; non-matching entries discarded: '+esc(dropped):'')+'.'}</p>
+    ${planNotesHTML(notes)}
+    <div class="ai-row">${kept
+      ?'<button type="button" class="btn btn-ghost" id="aiPlanAgain">Draft again</button><button type="button" class="btn btn-ghost" id="aiPlanRemove">Remove from engagement</button>'
+      :'<button type="button" class="btn btn-primary" id="aiPlanKeep">Keep with engagement</button><button type="button" class="btn btn-ghost" id="aiPlanDrop">Discard</button>'}
+      <span class="fe-note" id="aiPlanNote"></span></div>`;
+  $('#aiScrim').classList.add('open');
+  const close=()=>$('#aiScrim').classList.remove('open');
+  if(kept){
+    $('#aiPlanAgain').onclick=()=>draftPlanNotes($('#aiPlanNote'));
+    $('#aiPlanRemove').onclick=async()=>{ state.aiPlanNotes=null; await saveEngagement(); close(); };
+  } else {
+    $('#aiPlanDrop').onclick=close;
+    $('#aiPlanKeep').onclick=async()=>{
+      state.aiPlanNotes={generated_at:notes.generated_at||null, model:notes.model||null,
+        steps:(notes.steps||[]).map(s=>({uid:s.uid,tid:s.tid,rationale:s.rationale})),
+        detections:(notes.detections||[]).map(x=>({technique_id:x.technique_id,telemetry:x.telemetry||[],detections:x.detections||[]}))};
+      const ok=await saveEngagement();
+      if(ok && state.aiPlanNotes) showPlanNotes(state.aiPlanNotes,true);
+      else $('#aiPlanNote').textContent=ok?'Nothing matched the saved plan.':'Save rejected.';
+    };
+  }
+}
+async function draftPlanNotes(noteEl){
+  // Notes are drafted from the plan as saved, so save first.
+  if(!(await saveEngagement())) return;
+  const d=await aiCall('plan_notes','/api/ai/plan-notes',{method:'POST',body:JSON.stringify({engagement_id:state.engagementId})},noteEl);
+  if(d) showPlanNotes(d,false,d.dropped_invalid);
+}
+function openPlanNotes(){
+  const kept=state.aiPlanNotes;
+  if(kept && ((kept.steps||[]).length || (kept.detections||[]).length)) showPlanNotes(kept,true);
+  else draftPlanNotes($('#execNote'));
+}
+
+/* 4 — imported scan findings → candidate plays */
+async function suggestPlays(){
+  const note=$('#findImportNote');
+  const d=await aiCall('scan_plays','/api/ai/scan-plays',{method:'POST',body:JSON.stringify({engagement_id:state.engagementId})},note);
+  if(!d) return;
+  findState.selected=null; renderFindingsList();
+  const sugg=d.suggestions||[], exF=d.excluded_findings||[], exP=d.excluded_plays||[];
+  const rows=sugg.map((s,i)=>`<div class="ai-item"><span style="flex:1">
+      <span class="av">${esc(s.technique_id)} · ${esc(s.technique_name)}</span>
+      <span class="aq" style="font-style:normal">For finding: ${esc(s.finding_title)}</span>
+      <span class="aq">${esc(s.rationale)}</span></span>
+      <span class="ai-badge">${esc(s.confidence)}</span>
+      <button type="button" class="share-mini" data-add="${esc(i)}"${pieceIn(s.technique_id)?' disabled':''}>${pieceIn(s.technique_id)?'In plan':'Add to plan'}</button></div>`).join('');
+  $('#findEditor').innerHTML=`<h3 style="font-family:Fraunces,Georgia,serif;color:#7C2A20;margin:0 0 10px">Candidate plays from imported findings</h3>
+    <p class="ai-notice">Suggested by the assistant — nothing has been added to the plan. Only playbook entries this engagement's
+      restrictions allow, and only findings outside its out-of-scope list, were considered.
+      ${d.dropped_invalid?esc(d.dropped_invalid)+' suggestion(s) naming something else were discarded.':''}
+      ${d.findings_truncated?esc(d.findings_truncated)+' lower-severity finding(s) were left out to keep the request small.':''}</p>
+    ${rows||'<p class="fe-note">No candidate plays for the imported findings.</p>'}
+    ${exF.length?`<div class="ai-group"><h4>Findings left out (out of scope)</h4>${exF.map(x=>`<div class="ai-item"><span style="flex:1"><span class="av">${esc(x.title)}</span><span class="aq" style="font-style:normal">${esc(x.reason)}</span></span></div>`).join('')}</div>`:''}
+    ${exP.length?`<div class="ai-group"><h4>Plays ruled out by the engagement's rules</h4>${exP.map(x=>`<div class="ai-item"><span class="aq" style="font-style:normal">${esc(x)}</span></div>`).join('')}</div>`:''}
+    <span class="fe-note" id="aiScanNote"></span>`;
+  $('#findEditor').querySelectorAll('[data-add]').forEach(b=>b.onclick=()=>{
+    const s=sugg[+b.dataset.add];
+    if(!s || !PB[s.technique_id] || pieceIn(s.technique_id)) return;
+    addPiece(s.technique_id);
+    if(state.view==='execute' && state.execIndex!=null) renderExecute();
+    b.textContent='Added'; b.disabled=true;
+    $('#aiScanNote').textContent='Added to the plan — use Save on the Execute screen to keep it.';
+  });
+}
+
+$('#aiEngToggle').onchange=e=>setAiForEngagement(e.target.checked);
+$('#aiRoeBtn').onclick=runRoeParse;
+$('#aiPlanBtn').onclick=openPlanNotes;
+$('#aiScanBtn').onclick=suggestPlays;
+$('#aiClose').onclick=()=>$('#aiScrim').classList.remove('open');
+$('#aiScrim').onclick=e=>{ if(e.target===$('#aiScrim')) $('#aiScrim').classList.remove('open'); };
+
 /* ── Boot ─────────────────────────────────────────────────────── */
 async function startApp(){
   try{ SIEGE = await (await api('/api/bootstrap')).json(); }
@@ -1311,7 +1600,7 @@ async function startApp(){
   for(const k in PB) delete PB[k];
   (SIEGE.playbook||[]).forEach(p => PB[p.technique_id] = p);
   hideLogin();
-  buildIntake(); syncChips(); initBoardDnD(); renderHistory(); refreshUserChip(); loadTemplates(); go('home');
+  buildIntake(); syncChips(); initBoardDnD(); renderHistory(); refreshUserChip(); loadTemplates(); refreshAiStatus(); go('home');
   if(CURRENT_USER && CURRENT_USER.must_change) openChangePassword(true);
 }
 
