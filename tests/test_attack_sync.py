@@ -46,11 +46,13 @@ def test_check_statuses():
 
 def test_full_playbook_all_current():
     # A bundle that knows every technique in the shipped playbook → all ok.
-    ids = sorted({p.technique_id for p in DEFAULT_PLAYBOOK})
+    # (Fallback technique IDs are checked too, so the bundle must know them.)
+    ids = sorted({p.technique_id for p in DEFAULT_PLAYBOOK}
+                 | {f for p in DEFAULT_PLAYBOOK for f in p.fallback_technique_ids})
     idx = index_techniques(_bundle([_pattern(t) for t in ids]))
     recs = check_playbook(DEFAULT_PLAYBOOK, idx)
     counts = summarize(recs)
-    assert counts.get("ok") == len(DEFAULT_PLAYBOOK)
+    assert counts.get("ok") == len(ids)
     assert "unknown" not in counts and "revoked" not in counts
 
 

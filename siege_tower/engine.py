@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import itertools
 
+from .attack_index import expand_tactic
 from .capabilities import BOX_TYPE_BASELINE, CAPABILITY_LABELS, GOAL_CAPABILITY
 from .playbook import DEFAULT_PLAYBOOK, playbook_by_id
 from .tools import tools_for
@@ -77,8 +78,12 @@ def _exclusion_reason(play: Play, inp: EngagementInput) -> str | None:
         if play.technique_id == fid or play.technique_id.startswith(fid + "."):
             return f"forbidden technique {fid}"
 
-    if play.tactic in inp.forbidden_tactics:
-        return f"forbidden tactic {play.tactic.value}"
+    # A ban on the retired "defense-evasion" tactic covers the two tactics
+    # MITRE split it into, so an older ROE keeps its meaning.
+    for banned in inp.forbidden_tactics:
+        value = getattr(banned, "value", banned)
+        if play.tactic.value in expand_tactic(value):
+            return f"forbidden tactic {value}"
 
     # Platform scope: a scoped-out play (no in-scope platform) is dropped.
     if inp.scope_platforms and play.platforms:

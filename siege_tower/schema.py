@@ -58,14 +58,22 @@ class Platform(str, Enum):
 
 
 class Tactic(str, Enum):
-    """ATT&CK Enterprise tactics — the coarse phase each play belongs to."""
+    """ATT&CK Enterprise tactics — the coarse phase each play belongs to.
+
+    MITRE split "Defense Evasion" into "Stealth" and "Defense Impairment".
+    ``DEFENSE_EVASION`` stays as a value so stored engagements and older ROE
+    files that name it still load; the engine reads it as both new tactics
+    (see ``attack_index.expand_tactic``). New data should use the new two.
+    """
     RECON = "reconnaissance"
     RESOURCE_DEV = "resource-development"
     INITIAL_ACCESS = "initial-access"
     EXECUTION = "execution"
     PERSISTENCE = "persistence"
     PRIVILEGE_ESCALATION = "privilege-escalation"
-    DEFENSE_EVASION = "defense-evasion"
+    STEALTH = "stealth"
+    DEFENSE_IMPAIRMENT = "defense-impairment"
+    DEFENSE_EVASION = "defense-evasion"   # retired by MITRE; kept for saved data
     CREDENTIAL_ACCESS = "credential-access"
     DISCOVERY = "discovery"
     LATERAL_MOVEMENT = "lateral-movement"

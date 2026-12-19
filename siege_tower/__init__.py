@@ -17,6 +17,7 @@ Typical use:
     for option in result.options:
         print(option.title, option.fit_score)
 """
+from . import attack_index
 from .capabilities import CAPABILITY_LABELS, GOAL_CAPABILITY
 from .cvss import base_score, score_vector, severity_band
 from .version import ATTACK_VERSION, PLAYBOOK_UPDATED, PLAYBOOK_VERSION, playbook_meta
@@ -43,6 +44,8 @@ __all__ = [
     "GOAL_CAPABILITY", "CAPABILITY_LABELS",
     # cvss
     "score_vector", "base_score", "severity_band",
+    # ATT&CK index (bundled snapshot / disk cache; read-only, no network)
+    "attack_index",
     # playbook currency
     "playbook_meta", "PLAYBOOK_VERSION", "ATTACK_VERSION", "PLAYBOOK_UPDATED",
     # outputs
