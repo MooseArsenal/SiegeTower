@@ -3,7 +3,8 @@
 Siege Tower plans and documents authorized engagements. It never executes a
 command, launches a tool, or connects to a target, and it never reads or moves
 data from a client's systems — the planning engine is a dependency-free package
-with no network or subprocess access. Everything below hardens the *web/server
+that makes no network request and starts no process when it is imported or
+builds a plan. Everything below hardens the *web/server
 tier* and the data it stores (client names, in-scope targets, authorization
 references, operator names, notes, evidence references).
 
@@ -16,14 +17,14 @@ references, operator names, notes, evidence references).
 | **Multi-tenancy** | Every user belongs to an organization. All engagement queries are scoped by `org_id` in the data layer — a caller can only ever see its own tenant's data. |
 | **Authorization** | Roles `admin` > `operator` > `viewer`. Viewers are read-only; operators manage engagements; admins manage users, view the audit log, and can hard-delete. |
 | **Passwords** | PBKDF2-HMAC-SHA256 (600k rounds, per-user salt), constant-time verify, minimum 12 characters. |
-| **Encryption at rest** | The engagement blob is encrypted with Fernet (AES-128-CBC + HMAC) when `SIEGE_ENCRYPTION_KEY` is set. Without a key the app runs but logs a prominent warning and stores plaintext. |
-| **Input validation** | All request bodies are typed, length-bounded Pydantic models; unknown fields are ignored (no mass assignment). Request bodies over `SIEGE_MAX_BODY_BYTES` (default 1 MiB) are rejected with 413. |
+| **Encryption at rest** | The engagement blob is encrypted with Fernet (AES-128-CBC + HMAC) when `SIEGETOWER_ENCRYPTION_KEY` is set. Without a key the app runs but logs a prominent warning and stores plaintext. |
+| **Input validation** | All request bodies are typed, length-bounded Pydantic models; unknown fields are ignored (no mass assignment). Request bodies over `SIEGETOWER_MAX_BODY_BYTES` (default 1 MiB) are rejected with 413. |
 | **Rate limiting** | Login is limited per IP+username (10 / 5 min); the API per IP (600 / min). In-process — front hosted/multi-worker deployments with a shared limiter. |
-| **Transport** | The server refuses to bind a non-loopback interface over plaintext HTTP unless TLS is configured (or `SIEGE_ALLOW_INSECURE=1` for a trusted private network). Serve TLS directly or behind an HTTPS proxy (`SIEGE_BEHIND_TLS=1` enables HSTS). |
-| **Security headers** | Strict CSP (`script-src 'self'` — the UI ships external JS, no inline script), plus `X-Content-Type-Options`, `X-Frame-Options: DENY`, `Referrer-Policy`, `Permissions-Policy`, COOP/CORP, and `Cache-Control: no-store` on API responses. |
+| **Transport** | The server refuses to bind a non-loopback interface over plaintext HTTP unless TLS is configured (or `SIEGETOWER_ALLOW_INSECURE=1` for a trusted private network). Serve TLS directly or behind an HTTPS proxy (`SIEGETOWER_BEHIND_TLS=1` enables HSTS). |
+| **Security headers** | Strict CSP (`script-src 'self'` — the UI ships external JS, no inline script; fonts are bundled, so the policy names no third-party origin), plus `X-Content-Type-Options`, `X-Frame-Options: DENY`, `Referrer-Policy`, `Permissions-Policy`, COOP/CORP, and `Cache-Control: no-store` on API responses. |
 | **Shareable links** | Read-only client report links are random tokens stored only as a hash, with a required expiry (1–365 days) and one-click revocation. The public `/api/share/{token}` endpoint exposes only that one engagement's report — no auth, no other data, no writes. |
-| **Single sign-on (optional)** | OIDC Authorization-Code login when configured. The ID token is verified (signature via the provider JWKS, plus issuer, audience, expiry, and nonce) before a session is issued; users can be auto-provisioned into the default org. Off unless the four `SIEGE_OIDC_*` variables are set. |
-| **Self-service signup (optional)** | Off by default. When `SIEGE_ALLOW_SIGNUP=1`, public signup creates a **new, isolated org + admin** (never joins an existing org); rate-limited and duplicate-guarded. |
+| **Single sign-on (optional)** | OIDC Authorization-Code login when configured. The ID token is verified (signature via the provider JWKS, plus issuer, audience, expiry, and nonce) before a session is issued; users can be auto-provisioned into the default org. Off unless the four `SIEGETOWER_OIDC_*` variables are set. |
+| **Self-service signup (optional)** | Off by default. When `SIEGETOWER_ALLOW_SIGNUP=1`, public signup creates a **new, isolated org + admin** (never joins an existing org); rate-limited. The sign-up response and its timing are the same whether or not the username already exists, and it never returns a session: the caller signs in afterwards. (Sign-up followed by a sign-in attempt can still tell an attacker whether a name was free, at the cost of creating an audited account per probe; keep sign-up off unless you need it.) |
 | **Audit log** | Append-only record of logins (success and failure), logout, password changes, user management, and engagement create/update/delete/purge — with actor, org, target, IP, and timestamp. Admins read it at `GET /api/audit`. |
 | **Retention** | Deletes are soft (the row is retained with a `deleted_at` stamp). Hard erasure is an admin-only, audited `DELETE /api/engagements/{id}/purge`. |
 | **Error handling** | Unhandled errors return a generic 500; details are logged server-side only. |
@@ -33,33 +34,49 @@ references, operator names, notes, evidence references).
 On an empty database the app creates one organization and one admin user so the
 app is usable but never open:
 
-- Set `SIEGE_ADMIN_USERNAME` / `SIEGE_ADMIN_PASSWORD` to choose the credentials, or
-- leave `SIEGE_ADMIN_PASSWORD` unset and a strong password is generated and
+- Set `SIEGETOWER_ADMIN_USERNAME` / `SIEGETOWER_ADMIN_PASSWORD` to choose the credentials, or
+- leave `SIEGETOWER_ADMIN_PASSWORD` unset and a strong password is generated and
   printed **once** to the server log. Change it after first login.
 
 ## Configuration (environment)
 
 | Variable | Purpose | Default |
 | --- | --- | --- |
-| `SIEGE_ENCRYPTION_KEY` | Fernet key for at-rest encryption. Generate with `python -m server.security keygen`. | *(none — plaintext, with a warning)* |
-| `SIEGE_ADMIN_USERNAME` / `SIEGE_ADMIN_PASSWORD` | First-run admin. | `admin` / *(generated)* |
-| `SIEGE_ORG_NAME` | First-run organization name. | `Default` |
-| `SIEGE_SESSION_TTL_HOURS` | Session lifetime. | `12` |
-| `SIEGE_MAX_BODY_BYTES` | Max request body size. | `1048576` |
-| `SIEGE_HOST` / `SIEGE_PORT` | Bind address / port. | `127.0.0.1` / `8000` |
-| `SIEGE_TLS_CERT` / `SIEGE_TLS_KEY` | Serve HTTPS directly. | *(none)* |
-| `SIEGE_BEHIND_TLS` | Set to `1` when TLS is terminated upstream (enables HSTS). | *(unset)* |
-| `SIEGE_ALLOW_INSECURE` | Set to `1` to allow a non-loopback bind without TLS (trusted networks only). | *(unset)* |
-| `SIEGE_TRUST_PROXY` | Set to `1` to trust `X-Forwarded-For` for client IP (only behind a known proxy). | *(unset)* |
-| `SIEGE_ALLOW_SIGNUP` | Set to `1` to enable public self-service signup (each signup creates a new org + admin). | *(off)* |
-| `SIEGE_OIDC_ISSUER` / `_CLIENT_ID` / `_CLIENT_SECRET` / `_REDIRECT_URI` | Enable OIDC single sign-on (all four required). | *(off)* |
-| `SIEGE_OIDC_LABEL` / `_AUTO_PROVISION` / `_DEFAULT_ROLE` | SSO button label; `1` to create a local user on first valid login; role for provisioned users. | `Single sign-on` / off / `operator` |
-| `SIEGE_ALLOW_SIGNUP` | Set to `1` to enable public self-service signup (each signup creates a new org + admin). | *(off)* |
-| `SIEGE_OIDC_ISSUER` / `_CLIENT_ID` / `_CLIENT_SECRET` / `_REDIRECT_URI` | Enable OIDC single sign-on (all four required). | *(off)* |
-| `SIEGE_OIDC_LABEL` / `_AUTO_PROVISION` / `_DEFAULT_ROLE` | SSO button label; `1` to create a local user on first valid login; role for provisioned users. | `Single sign-on` / off / `operator` |
-| `SIEGE_DB` | SQLite path. | `siege.db` next to the app |
-| `SIEGE_EVIDENCE_DIR` | Directory for uploaded evidence files (encrypted at rest, 0600). | `evidence_store/` next to the app |
-| `SIEGE_MAX_EVIDENCE_BYTES` | Max size of a single evidence upload. | `26214400` (25 MiB) |
+| `SIEGETOWER_ENCRYPTION_KEY` | Fernet key for at-rest encryption. Generate with `python -m server.security keygen`. | *(none — plaintext, with a warning)* |
+| `SIEGETOWER_ADMIN_USERNAME` / `SIEGETOWER_ADMIN_PASSWORD` | First-run admin. | `admin` / *(generated)* |
+| `SIEGETOWER_ORG_NAME` | First-run organization name. | `Default` |
+| `SIEGETOWER_SESSION_TTL_HOURS` | Session lifetime. | `12` |
+| `SIEGETOWER_MAX_BODY_BYTES` | Max request body size. | `1048576` |
+| `SIEGETOWER_HOST` / `SIEGETOWER_PORT` | Bind address / port. | `127.0.0.1` / `8030` |
+| `SIEGETOWER_TLS_CERT` / `SIEGETOWER_TLS_KEY` | Serve HTTPS directly. | *(none)* |
+| `SIEGETOWER_BEHIND_TLS` | Set to `1` when TLS is terminated upstream (enables HSTS). | *(unset)* |
+| `SIEGETOWER_ALLOW_INSECURE` | Set to `1` to allow a non-loopback bind without TLS (trusted networks only). | *(unset)* |
+| `SIEGETOWER_TRUST_PROXY` | Set to `1` to trust `X-Forwarded-For` for client IP (only behind a known proxy). | *(unset)* |
+| `SIEGETOWER_ALLOW_SIGNUP` | Set to `1` to enable public self-service signup (each signup creates a new org + admin). | *(off)* |
+| `SIEGETOWER_OIDC_ISSUER` / `_CLIENT_ID` / `_CLIENT_SECRET` / `_REDIRECT_URI` | Enable OIDC single sign-on (all four required). | *(off)* |
+| `SIEGETOWER_OIDC_LABEL` / `_AUTO_PROVISION` / `_DEFAULT_ROLE` | SSO button label; `1` to create a local user on first valid login; role for provisioned users. | `Single sign-on` / off / `operator` |
+| `SIEGETOWER_DB` | SQLite path. | `siege.db` next to the app |
+| `SIEGETOWER_ATTACK_OFFLINE` | Set to `1` to never fetch the ATT&CK technique list; the snapshot bundled with the app is used. | *(unset — refresh in the background at start-up when older than 24 h)* |
+| `SIEGETOWER_ATTACK_CACHE` | Path of the synced ATT&CK index. | `attack_index.cache.json` next to the database |
+| `SIEGETOWER_EVIDENCE_DIR` | Directory for uploaded evidence files (encrypted at rest, 0600). | `evidence_store/` next to the app |
+| `SIEGETOWER_MAX_EVIDENCE_BYTES` | Max size of a single evidence upload. | `26214400` (25 MiB) |
+
+Every setting was previously named `SIEGE_*`. The old names are still read as a
+fallback, and the first use of one logs a single deprecation warning naming the
+`SIEGETOWER_*` variable to switch to (never its value).
+
+## ATT&CK technique list (outbound request)
+
+At start-up the server refreshes its ATT&CK index in a background thread when
+the cached copy is older than 24 hours. The request goes to
+`https://raw.githubusercontent.com/mitre-attack/attack-stix-data/...` only:
+https, that host, no redirect to any other host, a timeout and a 120 MB cap. It
+carries no engagement data. The response is treated as untrusted: it is parsed
+as JSON, reduced to technique IDs, names, tactic names and status flags,
+type-checked and length-capped before it is written to the cache, validated
+again when read, and escaped wherever the UI shows it. A failed or invalid
+download leaves the previous list in place. `SIEGETOWER_ATTACK_OFFLINE=1`
+disables the request; the engine package itself never makes it.
 
 ## AI assist
 
@@ -125,12 +142,12 @@ before switching an engagement on.
 
 ## Deployment checklist
 
-1. Generate and set `SIEGE_ENCRYPTION_KEY`; store it in a secrets manager, not in
+1. Generate and set `SIEGETOWER_ENCRYPTION_KEY`; store it in a secrets manager, not in
    the repo. Losing it makes existing encrypted engagements unreadable.
-2. Set a strong `SIEGE_ADMIN_PASSWORD` (or capture the generated one) and change
+2. Set a strong `SIEGETOWER_ADMIN_PASSWORD` (or capture the generated one) and change
    it after first login.
 3. Terminate TLS (directly or via a reverse proxy) for any non-loopback use;
-   set `SIEGE_BEHIND_TLS=1` behind a proxy.
+   set `SIEGETOWER_BEHIND_TLS=1` behind a proxy.
 4. Restrict `siege.db` file permissions (0600) and encrypt backups.
 5. For multi-worker/hosted deployments, add a shared rate limiter and consider
    moving persistence to a managed database.

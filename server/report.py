@@ -10,6 +10,8 @@ from __future__ import annotations
 
 from datetime import datetime
 
+from siege_tower import attack_index
+
 _RESOLVED = {"succeeded", "fell_back", "failed", "blocked", "skipped"}
 _TACTIC_LABEL = {
     "reconnaissance": "Reconnaissance", "initial-access": "Initial Access",
@@ -18,6 +20,8 @@ _TACTIC_LABEL = {
     "discovery": "Discovery", "lateral-movement": "Lateral Movement",
     "collection": "Collection", "command-and-control": "C2",
     "exfiltration": "Exfiltration", "impact": "Impact",
+    "resource-development": "Resource Development", "stealth": "Stealth",
+    "defense-impairment": "Defense Impairment", "defense-evasion": "Defense Evasion",
 }
 _OUTCOME_LABEL = {
     "attempted": "Attempted", "succeeded": "Succeeded", "fell_back": "Fell back",
@@ -34,7 +38,8 @@ def build_report(eng: dict, pb: dict) -> dict:
     by_outcome: dict[str, int] = {}
     for i, slot in enumerate(plan):
         tid = slot.get("tid")
-        p = pb.get(tid, {"name": tid, "tactic": ""})
+        attack_name = attack_index.technique_name(tid) if isinstance(tid, str) else None
+        p = pb.get(tid, {"name": attack_name or tid, "tactic": ""})
         log = logs.get(slot.get("uid"), {}) or {}
         oc = log.get("outcome") or "not_started"
         by_outcome[oc] = by_outcome.get(oc, 0) + 1
@@ -48,6 +53,7 @@ def build_report(eng: dict, pb: dict) -> dict:
             operators.add(log["operator"])
         steps.append({
             "index": i, "technique_id": tid, "name": p.get("name"),
+            "attack_name": attack_name,
             "tactic": p.get("tactic"), "outcome": oc,
             "operator": log.get("operator", ""), "notes": log.get("notes", ""),
             "evidence": log.get("evidence", []), "targets": log.get("targets", []),
@@ -173,7 +179,7 @@ def render_markdown(rep: dict) -> str:
     for s in rep["steps"]:
         when = (s.get("started_at") or "")[:16].replace("T", " ")
         out.append(f"### {s['index']+1}. {s['name']} — {_lbl(s['outcome'])}")
-        meta = [f"{s['technique_id']}", _TACTIC_LABEL.get(s['tactic'], s['tactic'])]
+        meta = [_tech_label(s), _TACTIC_LABEL.get(s['tactic'], s['tactic'])]
         if s.get("operator"):
             meta.append(f"operator {s['operator']}")
         if when:
@@ -185,6 +191,16 @@ def render_markdown(rep: dict) -> str:
             out.append(f"*Evidence:* {_join(s['evidence'])}")
         out.append("")
     return "\n".join(out)
+
+
+def _tech_label(s: dict) -> str:
+    """'T1190 Exploit Public-Facing Application' — the ID plus the official
+    ATT&CK name when the index knows it and it adds something to the title."""
+    tid = str(s.get("technique_id") or "")
+    name = s.get("attack_name")
+    if name and name != s.get("name"):
+        return f"{tid} {name}".strip()
+    return tid
 
 
 def _lbl(v):

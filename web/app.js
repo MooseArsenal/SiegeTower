@@ -25,13 +25,16 @@ const BOX_DESC = {
 const TACTIC_LABEL = {
   'reconnaissance':'Reconnaissance','resource-development':'Resource Dev','initial-access':'Initial Access',
   'execution':'Execution','persistence':'Persistence','privilege-escalation':'Privilege Escalation',
-  'defense-evasion':'Defense Evasion','credential-access':'Credential Access','discovery':'Discovery',
+  'stealth':'Stealth','defense-impairment':'Defense Impairment',
+  'defense-evasion':'Defense Evasion', /* retired by MITRE; kept for saved engagements */
+  'credential-access':'Credential Access','discovery':'Discovery',
   'lateral-movement':'Lateral Movement','collection':'Collection','command-and-control':'C2',
   'exfiltration':'Exfiltration','impact':'Impact',
 };
 const TACTIC_COLOR = {
   'reconnaissance':'#6B7F8C','initial-access':'#9C3B2E','execution':'#A9822C','persistence':'#7A6A9C',
-  'privilege-escalation':'#B06A2E','defense-evasion':'#7C6A55','credential-access':'#4E7C6B',
+  'privilege-escalation':'#B06A2E','defense-evasion':'#7C6A55','stealth':'#7C6A55',
+  'defense-impairment':'#6A5A7C','resource-development':'#6B5B41','credential-access':'#4E7C6B',
   'discovery':'#3C5A6B','lateral-movement':'#8A6D3B','collection':'#5E6B2C',
   'command-and-control':'#6B5B41','exfiltration':'#97362A','impact':'#5A3A3A',
 };
@@ -93,16 +96,17 @@ async function api(path, opts){
 }
 
 /* ── Theme (light / dark) ─────────────────────────────────────── */
-function currentTheme(){ try { return localStorage.getItem('siege_theme') || 'light'; } catch(e){ return 'light'; } }
+/* theme.js (loaded in <head>) applies the stored choice before first paint and
+   owns the 'siegetower-theme' localStorage key, migrating the old key once. */
+function currentTheme(){ return window.stTheme ? window.stTheme.current() : 'light'; }
 function applyTheme(t){
-  if (t === 'dark') document.documentElement.setAttribute('data-theme','dark');
-  else document.documentElement.removeAttribute('data-theme');
+  if (window.stTheme) window.stTheme.apply(t);
   const btn = document.querySelector('#themeToggle');
   if (btn) btn.textContent = (t === 'dark') ? '☀' : '☾';
 }
 function toggleTheme(){
   const t = (currentTheme() === 'dark') ? 'light' : 'dark';
-  try { localStorage.setItem('siege_theme', t); } catch(e){}
+  if (window.stTheme) window.stTheme.set(t);
   applyTheme(t);
 }
 applyTheme(currentTheme());  // apply immediately, including on the login screen
@@ -211,14 +215,14 @@ function renderPalette(){
   (SIEGE.tactic_order||[]).forEach(tac=>{
     const pieces=SIEGE.playbook.filter(p=>p.tactic===tac).filter(p=>{
       if(!f) return true;
-      return (p.technique_id+' '+p.name+' '+TACTIC_LABEL[p.tactic]+' '+(p.recommended_tools||[]).join(' ')).toLowerCase().includes(f);
+      return (p.technique_id+' '+p.name+' '+(p.attack_name||'')+' '+TACTIC_LABEL[p.tactic]+' '+(p.recommended_tools||[]).join(' ')).toLowerCase().includes(f);
     });
     if(!pieces.length) return;
     const g=el('div','pal-group'); g.innerHTML=`<h4><span class="tc" style="background:${TACTIC_COLOR[tac]}"></span>${TACTIC_LABEL[tac]||tac} · ${pieces.length}</h4>`;
     pieces.forEach(p=>{
       const pc=el('div','pal-piece'+(pieceIn(p.technique_id)?' placed':'')); pc.draggable=true; pc.dataset.tid=p.technique_id;
       pc.innerHTML=`<span class="grip">${svg('M9 5h.01M9 12h.01M9 19h.01M15 5h.01M15 12h.01M15 19h.01')}</span>
-        <div class="pp-main"><div class="pp-id">${p.technique_id}</div><div class="pp-name">${p.name}</div>
+        <div class="pp-main"><div class="pp-id" title="${esc(p.attack_name||'')}">${p.technique_id}</div><div class="pp-name">${p.name}</div>
         <div class="pp-meta">${(p.recommended_tools||[]).slice(0,2).join(', ')||'—'} · ${Math.round(p.est_minutes)}m</div></div>
         <button class="add" title="Add to plan" aria-label="Add ${p.name}">${svg('M12 5v14M5 12h14')}</button>`;
       pc.addEventListener('dragstart',e=>{e.dataTransfer.setData('text/plain','palette:'+p.technique_id); e.dataTransfer.effectAllowed='copy';});
@@ -255,7 +259,7 @@ function slotEl(slot,i){
     <div class="slot-head">
       <span class="snum tnum">${i+1}</span>
       <div class="slot-main">
-        <div class="st-top"><span class="tid">${p.technique_id}</span>
+        <div class="st-top"><span class="tid" title="${esc(p.attack_name||'')}">${p.technique_id}${p.attack_name?' · '+esc(p.attack_name):''}</span>
           <span class="pieceflag" style="background:${col}">${TACTIC_LABEL[p.tactic]||p.tactic}</span></div>
         <h3>${p.name}</h3><div class="ss">${p.summary}</div>
       </div>
@@ -351,7 +355,7 @@ function renderExecPanel(){
   const tg=l.targets.map((x,ix)=>`<span class="tagchip">${esc(x)}<button data-tg="${ix}" aria-label="Remove">${svg('M6 6l12 12M18 6L6 18')}</button></span>`).join('');
   panel.innerHTML=`
     <div class="xp-head"><span class="xnum tnum" style="border-color:${col};color:${col}">${state.execIndex+1}</span>
-      <div><div class="xh-top"><span class="tid">${p.technique_id}</span><span class="pieceflag" style="background:${col}">${TACTIC_LABEL[p.tactic]||p.tactic}</span></div>
+      <div><div class="xh-top"><span class="tid" title="${esc(p.attack_name||'')}">${p.technique_id}${p.attack_name?' · '+esc(p.attack_name):''}</span><span class="pieceflag" style="background:${col}">${TACTIC_LABEL[p.tactic]||p.tactic}</span></div>
       <h2>${p.name}</h2></div></div>
     <div class="ex-body">
       <div class="brief">
@@ -526,7 +530,7 @@ function loadEngagement(h){
 /* ── Report ───────────────────────────────────────────────────── */
 /* ── Coverage heatmap (tactic columns × techniques, by outcome) ── */
 const TACTIC_ORDER=['reconnaissance','resource-development','initial-access','execution',
-  'persistence','privilege-escalation','defense-evasion','credential-access','discovery',
+  'persistence','privilege-escalation','stealth','defense-evasion','defense-impairment','credential-access','discovery',
   'lateral-movement','collection','command-and-control','exfiltration','impact'];
 function ocClass(oc){
   if(oc==='succeeded'||oc==='fell_back') return 'hc-worked';
@@ -1230,7 +1234,14 @@ async function doSignup(){
       body:JSON.stringify({org_name:org,username,password,email})});
     const d=await res.json().catch(()=>({}));
     if(!res.ok){ $('#loginError').textContent=(d.detail||'Could not create the account.'); return; }
-    setToken(d.token); CURRENT_USER=d.user; $('#loginPass').value=''; await startApp();
+    // Sign-up answers the same whether or not the username was free (so it
+    // cannot be used to test which usernames exist); signing in is the check.
+    const lr=await fetch('/api/auth/login',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({username,password})});
+    if(!lr.ok){ $('#loginError').textContent=lr.status===429?'Too many attempts. Try again in a few minutes.'
+      :'Could not sign in with that username. It may already be in use: choose another, or sign in if the account is yours.'; return; }
+    const ld=await lr.json();
+    setToken(ld.token); CURRENT_USER=ld.user; $('#loginPass').value=''; await startApp();
   }catch(e){ $('#loginError').textContent='Could not reach the server.'; }
   finally{ if(btn) btn.disabled=false; }
 }

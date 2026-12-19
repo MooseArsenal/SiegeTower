@@ -15,9 +15,13 @@ the field report as it goes.
 > move data** from a client's systems. Use it strictly within a signed scope
 > and Rules of Engagement.
 
-The planning **engine is a dependency-free Python package** with no network or
-subprocess access, so the planning logic *cannot act on a target* — that safety
-posture is structural, not just a promise.
+The planning **engine is a dependency-free Python package** that makes no
+network request and starts no process when it is imported or builds a plan, so
+the planning logic *cannot act on a target* — that safety posture is structural,
+not just a promise. (The one outbound request the app makes on its own is the
+ATT&CK technique-list refresh from MITRE, described under
+[Keeping the playbook current](#keeping-the-playbook-current); it can be turned
+off.)
 
 ![The Siege Tower launch screen: plan a new engagement or review past ones, with the ATT&CK and playbook versions and a "0 commands it can run" counter front and centre](docs/screenshots/launch.png)
 
@@ -32,17 +36,17 @@ python -m venv .venv && source .venv/bin/activate   # Windows: .venv\Scripts\act
 pip install -e ".[server]"
 
 # Generate an at-rest encryption key and choose an admin password.
-export SIEGE_ENCRYPTION_KEY="$(python -m server.security keygen)"
-export SIEGE_ADMIN_PASSWORD="choose-a-strong-password"
+export SIEGETOWER_ENCRYPTION_KEY="$(python -m server.security keygen)"
+export SIEGETOWER_ADMIN_PASSWORD="choose-a-strong-password"
 
-# Run the app, then open http://127.0.0.1:8000 and sign in as `admin`.
-python -m server        # or: siege-tower-server   (SIEGE_RELOAD=1 for autoreload)
+# Run the app, then open http://127.0.0.1:8030 and sign in as `admin`.
+python -m server        # or: siege-tower-server   (SIEGETOWER_RELOAD=1 for autoreload)
 ```
 
 The app requires authentication. On first run it creates one organization and
-an `admin` user (password from `SIEGE_ADMIN_PASSWORD`, or generated and printed
+an `admin` user (password from `SIEGETOWER_ADMIN_PASSWORD`, or generated and printed
 once to the log). Engagements are isolated per organization, and the stored data
-is encrypted at rest when `SIEGE_ENCRYPTION_KEY` is set. See
+is encrypted at rest when `SIEGETOWER_ENCRYPTION_KEY` is set. See
 [SECURITY.md](SECURITY.md) for the full security model and configuration.
 
 Prefer the terminal? The engine ships a CLI with no dependencies at all:
@@ -144,6 +148,8 @@ siege_tower/        # the planning engine — zero dependencies, importable anyw
   plays_ext.py      #   breadth: more initial access, cloud, email, impact …
   tools.py          #   suggested tooling per technique
   engine.py         #   the deterministic capability-graph planner
+  attack_index.py   #   the ATT&CK index (bundled snapshot + cache; read-only)
+  attack_sync.py    #   downloads/refreshes that index; playbook currency check
   cli.py            #   standalone command-line interface
 server/             # a thin FastAPI app wrapping the engine (SQLite persistence)
   ai_assist.py      #   optional LLM drafting (off by default; see "AI assist")
@@ -186,17 +192,29 @@ not hardcoded UI. Add or edit `Play` entries and the API, the drag-and-drop
 palette, and the recommended plans all pick them up — so the tool keeps pace as
 tradecraft advances. Bring your own `Play` list to replace it entirely.
 
+**The ATT&CK technique list is live.** Technique names, tactics and the ATT&CK
+version come from a compact index of MITRE's Enterprise STIX bundle. A snapshot
+ships with the app; at start-up the server refreshes it in the background from
+`raw.githubusercontent.com/mitre-attack/attack-stix-data` (https only, size-capped,
+at most once every 24 h) and keeps the result next to the database. Start-up
+never waits on the network, nothing about your engagements is sent, and
+`SIEGETOWER_ATTACK_OFFLINE=1` turns the fetch off entirely.
+
 The playbook is **versioned** (`siege_tower/version.py`) and validated against
-MITRE ATT&CK. Check for drift (revoked / deprecated / renumbered techniques)
-with the built-in currency tool:
+that index. Check for drift (revoked / deprecated / renumbered techniques) with
+the built-in currency tool:
 
 ```bash
-python -m siege_tower.attack_sync --fetch        # against the latest ATT&CK
+python -m siege_tower.attack_sync                    # against the bundled snapshot (offline)
+python -m siege_tower.attack_sync --fetch            # against the latest ATT&CK
+python -m siege_tower.attack_sync --update-snapshot  # maintainers: refresh the bundled snapshot
 ```
 
-A weekly GitHub Action runs this automatically. The app shows the ATT&CK and
-playbook versions on the launch screen. See [docs/PLAYBOOK.md](docs/PLAYBOOK.md)
-for the update policy and cadence.
+A weekly GitHub Action runs the `--fetch` check automatically, and the test
+suite fails if any technique ID the playbook names is revoked or unknown in the
+bundled snapshot. The app shows the ATT&CK and playbook versions on the launch
+screen. See [docs/PLAYBOOK.md](docs/PLAYBOOK.md) for the update policy and
+cadence.
 
 ## Integrating with a larger platform
 

@@ -362,7 +362,7 @@ is the headline finding.
 - **The standalone app (`siege-tower/server/`) is not safe to expose.** It has
   no authentication, no tenancy, no transport security, no encryption at rest,
   no input validation, and a stored-XSS bug in the UI. As shipped it is a
-  local, single-trusted-user tool only — and the README's default `SIEGE_HOST`
+  local, single-trusted-user tool only — and the README's default `SIEGETOWER_HOST`
   can bind it to all interfaces with none of those protections.
 
 The engine itself is clean: no `eval`/`exec`/`subprocess`/`socket`/network
@@ -381,9 +381,9 @@ All standalone findings below were closed in this branch. Summary:
 | C2 | No tenant/client separation | **Fixed** — org model; all engagement queries scoped by `org_id` in `server/db.py` |
 | C3 | Stored XSS in UI | **Fixed** — quote-safe `esc()` applied to the history list and all user fields (`web/app.js`) |
 | H1 | Plaintext HTTP | **Fixed** — TLS config + non-loopback bind guard + HSTS (`server/__main__.py`, headers middleware) |
-| H2 | No encryption at rest | **Fixed** — Fernet encryption of the engagement blob, key via `SIEGE_ENCRYPTION_KEY` |
+| H2 | No encryption at rest | **Fixed** — Fernet encryption of the engagement blob, key via `SIEGETOWER_ENCRYPTION_KEY` |
 | H3 | Unvalidated bodies / mass assignment | **Fixed** — typed, length-bounded Pydantic models; 1 MiB body cap |
-| H4 | Unauth network exposure via `SIEGE_HOST` | **Fixed** — refuses non-loopback bind without TLS unless opted in |
+| H4 | Unauth network exposure via `SIEGETOWER_HOST` | **Fixed** — refuses non-loopback bind without TLS unless opted in |
 | H5 | Missing CSP / security headers | **Fixed** — strict CSP (external JS) + hardening headers middleware |
 | M1 | No audit log | **Fixed** — append-only `audit_log`, admin-readable at `/api/audit` |
 | M2 | CSRF once cookies added | **Avoided** — header-based bearer tokens, no cookie/CSRF surface |
@@ -458,8 +458,8 @@ models with field types, `max_length`, and an allow-list of writable fields —
 mirror `EngagementCreate`/`EngagementUpdate` from the integrated router. Add a
 request body size limit at the server/proxy.
 
-**H4. `SIEGE_HOST` can expose an unauthenticated app to the network.**
-The default bind is `127.0.0.1` (good), but setting `SIEGE_HOST=0.0.0.0`
+**H4. `SIEGETOWER_HOST` can expose an unauthenticated app to the network.**
+The default bind is `127.0.0.1` (good), but setting `SIEGETOWER_HOST=0.0.0.0`
 exposes the unauthenticated API to the LAN/internet with no other change. *Fix:*
 refuse to bind to a non-loopback interface unless authentication is configured;
 warn loudly on startup otherwise.

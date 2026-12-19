@@ -7,7 +7,7 @@ itself stays dependency-free and untouched. This module provides:
   * password hashing (PBKDF2-HMAC-SHA256, constant-time verification),
   * opaque session tokens (random, stored only as a SHA-256 hash),
   * optional application-level encryption of the engagement data blob
-    (Fernet, key from SIEGE_ENCRYPTION_KEY), with graceful, *loud* degradation,
+    (Fernet, key from SIEGETOWER_ENCRYPTION_KEY), with graceful, *loud* degradation,
   * an in-process rate limiter, and
   * security-headers/CSP and body-size middleware.
 
@@ -28,6 +28,7 @@ import time
 from collections import defaultdict
 from threading import Lock
 
+from . import env
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
@@ -87,7 +88,7 @@ _ENC_PREFIX = "enc:v1:"
 class Encryptor:
     """Encrypts/decrypts the engagement JSON blob with a symmetric key.
 
-    Key comes from ``SIEGE_ENCRYPTION_KEY`` (a urlsafe-base64 32-byte Fernet
+    Key comes from ``SIEGETOWER_ENCRYPTION_KEY`` (a urlsafe-base64 32-byte Fernet
     key). If unset, encryption is disabled and a prominent warning is logged;
     data is stored as plaintext JSON so existing installs keep working, but the
     operator is told exactly how to turn protection on. Reads transparently
@@ -96,13 +97,13 @@ class Encryptor:
 
     def __init__(self) -> None:
         self._fernet = None
-        key = os.environ.get("SIEGE_ENCRYPTION_KEY")
+        key = env.get("SIEGETOWER_ENCRYPTION_KEY")
         if key:
             try:
                 from cryptography.fernet import Fernet
             except ImportError:
                 self._warn(
-                    "SIEGE_ENCRYPTION_KEY is set but the 'cryptography' package "
+                    "SIEGETOWER_ENCRYPTION_KEY is set but the 'cryptography' package "
                     "is not installed. Install it (pip install 'siege-tower[server]') "
                     "to encrypt engagement data at rest. Storing PLAINTEXT."
                 )
@@ -111,14 +112,14 @@ class Encryptor:
                     self._fernet = Fernet(key.encode("utf-8"))
                 except Exception as exc:  # invalid key material
                     raise RuntimeError(
-                        "SIEGE_ENCRYPTION_KEY is invalid. Generate one with "
+                        "SIEGETOWER_ENCRYPTION_KEY is invalid. Generate one with "
                         "`python -m server.security keygen`."
                     ) from exc
         else:
             self._warn(
-                "No SIEGE_ENCRYPTION_KEY set — engagement data is stored "
+                "No SIEGETOWER_ENCRYPTION_KEY set — engagement data is stored "
                 "UNENCRYPTED at rest. Generate a key with "
-                "`python -m server.security keygen`, set SIEGE_ENCRYPTION_KEY, "
+                "`python -m server.security keygen`, set SIEGETOWER_ENCRYPTION_KEY, "
                 "and restart to protect client names, targets, and notes."
             )
 
@@ -136,7 +137,7 @@ class Encryptor:
         if value.startswith(_ENC_PREFIX):
             if not self._fernet:
                 raise RuntimeError(
-                    "Found encrypted engagement data but SIEGE_ENCRYPTION_KEY is "
+                    "Found encrypted engagement data but SIEGETOWER_ENCRYPTION_KEY is "
                     "not set (or 'cryptography' is missing). Restore the key used "
                     "to write this database."
                 )
@@ -157,7 +158,7 @@ class Encryptor:
         if blob.startswith(b"SGF1E:"):
             if not self._fernet:
                 raise RuntimeError(
-                    "Found an encrypted evidence file but SIEGE_ENCRYPTION_KEY is "
+                    "Found an encrypted evidence file but SIEGETOWER_ENCRYPTION_KEY is "
                     "not set. Restore the key used to store it."
                 )
             return self._fernet.decrypt(blob[len(b"SGF1E:"):])
@@ -224,8 +225,9 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
     """Adds a strict CSP and the standard hardening headers to every response.
 
     The CSP allows scripts only from same-origin (the UI ships its JS as an
-    external file, so no 'unsafe-inline' for scripts), styles from same-origin
-    plus Google Fonts, and fonts from gstatic. `hsts=True` once served over TLS.
+    external file, so no 'unsafe-inline' for scripts), and styles, fonts and
+    images from same-origin only: the fonts are bundled with the app, so the
+    policy names no third-party origin. `hsts=True` once served over TLS.
     """
 
     def __init__(self, app, hsts: bool = False) -> None:
@@ -234,8 +236,8 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
         self._csp = (
             "default-src 'self'; "
             "script-src 'self'; "
-            "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
-            "font-src https://fonts.gstatic.com; "
+            "style-src 'self' 'unsafe-inline'; "
+            "font-src 'self'; "
             "img-src 'self' data:; "
             "connect-src 'self'; "
             "base-uri 'none'; "

@@ -12,7 +12,7 @@ Tables:
 The engagement blob holds only what the team types (client names, in-scope
 targets, notes, evidence references). It never contains data taken from a
 client's systems, and nothing here runs anything. The blob is encrypted at rest
-when SIEGE_ENCRYPTION_KEY is configured (see server.security.Encryptor).
+when SIEGETOWER_ENCRYPTION_KEY is configured (see server.security.Encryptor).
 
 Every query that returns engagements is scoped by org_id — a caller can only
 ever see its own tenant's data. That separation is enforced here, in the data
@@ -27,16 +27,17 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+from . import env
 from .security import Encryptor, hash_password, hash_token, new_token
 
-_DB_PATH = os.environ.get(
-    "SIEGE_DB", str(Path(__file__).resolve().parent.parent / "siege.db")
+_DB_PATH = env.get(
+    "SIEGETOWER_DB", str(Path(__file__).resolve().parent.parent / "siege.db")
 )
 
 # Session lifetime; refreshed on use (sliding expiry).
-SESSION_TTL = timedelta(hours=int(os.environ.get("SIEGE_SESSION_TTL_HOURS", "12")))
+SESSION_TTL = timedelta(hours=int(env.get("SIEGETOWER_SESSION_TTL_HOURS", "12")))
 # Hard cap: a session can slide forward on use, but never live longer than this.
-SESSION_MAX_AGE = timedelta(days=int(os.environ.get("SIEGE_SESSION_MAX_DAYS", "7")))
+SESSION_MAX_AGE = timedelta(days=int(env.get("SIEGETOWER_SESSION_MAX_DAYS", "7")))
 
 _ENC = Encryptor()
 

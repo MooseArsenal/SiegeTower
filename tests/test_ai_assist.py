@@ -77,10 +77,10 @@ class FakeClient:
 
 
 def _load(tmp_path, monkeypatch, **env):
-    monkeypatch.setenv("SIEGE_DB", str(tmp_path / "ai.db"))
-    monkeypatch.setenv("SIEGE_EVIDENCE_DIR", str(tmp_path / "ev"))
-    monkeypatch.setenv("SIEGE_ADMIN_PASSWORD", ADMIN_PW)
-    monkeypatch.setenv("SIEGE_ADMIN_USERNAME", "admin")
+    monkeypatch.setenv("SIEGETOWER_DB", str(tmp_path / "ai.db"))
+    monkeypatch.setenv("SIEGETOWER_EVIDENCE_DIR", str(tmp_path / "ev"))
+    monkeypatch.setenv("SIEGETOWER_ADMIN_PASSWORD", ADMIN_PW)
+    monkeypatch.setenv("SIEGETOWER_ADMIN_USERNAME", "admin")
     monkeypatch.setenv("SIEGETOWER_AI_RATE_PER_MIN", "1000")
     for k in ("ANTHROPIC_API_KEY", "SIEGETOWER_AI_ENABLED", "SIEGETOWER_LLM_MODEL",
               "SIEGETOWER_AI_DAILY_QUOTA", "SIEGETOWER_AI_MAX_PDF_BYTES",
@@ -89,7 +89,7 @@ def _load(tmp_path, monkeypatch, **env):
     for k, v in env.items():
         monkeypatch.setenv(k, v)
     from server.security import generate_key
-    monkeypatch.setenv("SIEGE_ENCRYPTION_KEY", generate_key())
+    monkeypatch.setenv("SIEGETOWER_ENCRYPTION_KEY", generate_key())
     import server.security as sec; importlib.reload(sec)
     import server.db as db; importlib.reload(db)
     import server.app as app_mod; importlib.reload(app_mod)
