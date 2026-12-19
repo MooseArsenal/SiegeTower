@@ -1,5 +1,7 @@
 """
-Siege Tower report compiler.
+Siege Tower report compiler — EXAMPLE.
+
+An illustration of a host-side report compiler; see README.md in this directory.
 
 Assembles an engagement report from three plain inputs — the engagement (its
 ROE), the generated plans, and the execution log the team wrote — into a
