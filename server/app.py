@@ -28,7 +28,9 @@ from fastapi import (
 )
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+from typing import Annotated, Literal
+
+from pydantic import BaseModel, Field, ValidationError
 
 from . import evidence_store
 
@@ -72,6 +74,7 @@ from .security import (
     BodySizeLimitMiddleware,
     RateLimiter,
     SecurityHeadersMiddleware,
+    hash_password,
     verify_password,
 )
 
@@ -84,6 +87,7 @@ _BEHIND_TLS = os.environ.get("SIEGE_BEHIND_TLS") == "1" or bool(
 
 _login_limiter = RateLimiter(limit=10, window_seconds=300)      # 10 / 5 min / ip+user
 _api_limiter = RateLimiter(limit=600, window_seconds=60)        # 600 / min / ip
+_DUMMY_HASH = hash_password("timing-equaliser-" + os.urandom(16).hex())
 
 _RESOLVED_WORKED = {"succeeded", "fell_back", "failed", "blocked"}
 
@@ -109,10 +113,7 @@ app.add_middleware(
 @app.middleware("http")
 async def _rate_limit(request: Request, call_next):
     if request.url.path.startswith("/api/") and request.url.path != "/api/health":
-        ip = request.headers.get("x-forwarded-for", "").split(",")[0].strip() \
-            if os.environ.get("SIEGE_TRUST_PROXY") == "1" else \
-            (request.client.host if request.client else "unknown")
-        if not _api_limiter.check(ip):
+        if not _api_limiter.check(auth._client_ip(request)):
             return JSONResponse({"detail": "Rate limit exceeded"}, status_code=429)
     return await call_next(request)
 
@@ -197,15 +198,23 @@ class PlanStep(BaseModel):
     tid: str = Field(max_length=32)
 
 
+# Short identifier-like fields (enum keys, timestamps) are rendered by the UI
+# and embedded in reports, so they are restricted to a plain character set —
+# no markup can be stored in them.
+_TOKEN_RE = r"^[A-Za-z0-9_.:+ /-]*$"
+_Token = Annotated[str, Field(max_length=64, pattern=_TOKEN_RE)]
+_OUTCOMES = ("attempted", "succeeded", "fell_back", "failed", "blocked", "skipped", "not_started")
+
+
 class LogEntry(BaseModel):
     model_config = {"extra": "ignore"}
-    outcome: str | None = Field(default=None, max_length=32)
+    outcome: Literal[_OUTCOMES] | None = None
     operator: str | None = Field(default=None, max_length=255)
     notes: str | None = _LONG
     evidence: list[str] = Field(default_factory=list, max_length=200)
     targets: list[str] = Field(default_factory=list, max_length=200)
-    startedAt: str | None = Field(default=None, max_length=64)
-    completedAt: str | None = Field(default=None, max_length=64)
+    startedAt: str | None = Field(default=None, max_length=64, pattern=_TOKEN_RE)
+    completedAt: str | None = Field(default=None, max_length=64, pattern=_TOKEN_RE)
 
 
 class RoeIn(BaseModel):
@@ -325,10 +334,10 @@ class EngagementIn(BaseModel):
     name: str = Field(min_length=1, max_length=255)
     client: str | None = _STR
     authorization_ref: str | None = _STR
-    objective: str = Field(default="", max_length=64)
-    box_type: str = Field(default="black", max_length=16)
-    scope_platforms: list[str] = Field(default_factory=list, max_length=32)
-    restrictions: list[str] = Field(default_factory=list, max_length=32)
+    objective: str = Field(default="", max_length=64, pattern=_TOKEN_RE)
+    box_type: str = Field(default="black", max_length=16, pattern=_TOKEN_RE)
+    scope_platforms: list[_Token] = Field(default_factory=list, max_length=32)
+    restrictions: list[_Token] = Field(default_factory=list, max_length=32)
     in_scope_targets: list[str] = Field(default_factory=list, max_length=512)
     time_budget_hours: float | None = Field(default=None, ge=0, le=100000)
     plan: list[PlanStep] = Field(default_factory=list, max_length=1000)
@@ -383,7 +392,7 @@ def auth_config():
 def signup(body: SignupIn, request: Request):
     if not _ALLOW_SIGNUP:
         raise HTTPException(status_code=403, detail="Self-service signup is disabled")
-    ip = request.client.host if request.client else "unknown"
+    ip = auth._client_ip(request)
     if not _login_limiter.check(f"signup:{ip}"):
         raise HTTPException(status_code=429, detail="Too many attempts; try again later")
     if db.get_user_by_username(body.username):
@@ -402,11 +411,14 @@ def signup(body: SignupIn, request: Request):
 
 @app.post("/api/auth/login")
 def login(body: LoginIn, request: Request):
-    ip = request.client.host if request.client else "unknown"
+    ip = auth._client_ip(request)
     if not _login_limiter.check(f"{ip}:{body.username}"):
         raise HTTPException(status_code=429, detail="Too many attempts; try again later")
     user = db.get_user_by_username(body.username)
-    ok = bool(user) and user["is_active"] and verify_password(body.password, user["password_hash"])
+    # Always do the (slow) hash comparison, so response time doesn't reveal
+    # whether the username exists or is active.
+    pw_ok = verify_password(body.password, user["password_hash"] if user else _DUMMY_HASH)
+    ok = bool(user) and user["is_active"] and pw_ok
     if not ok:
         db.audit("login_failed", org_id=(user or {}).get("org_id"),
                  target_id=(user or {}).get("id"), ip=ip, detail=body.username)
@@ -451,8 +463,11 @@ def sso_login():
     from . import sso
     if not sso.enabled():
         raise HTTPException(status_code=404, detail="SSO is not configured")
-    state, nonce = sso.new_state()
-    return RedirectResponse(sso.authorize_url(state, nonce), status_code=302)
+    state, nonce, binder = sso.new_state()
+    resp = RedirectResponse(sso.authorize_url(state, nonce), status_code=302)
+    resp.set_cookie(sso.BINDER_COOKIE, binder, max_age=600, httponly=True,
+                    samesite="lax", secure=_BEHIND_TLS, path="/api/auth/sso")
+    return resp
 
 
 @app.get("/api/auth/sso/callback")
@@ -464,7 +479,8 @@ def sso_callback(request: Request, code: str | None = None, state: str | None = 
         raise HTTPException(status_code=404, detail="SSO is not configured")
     if error or not code or not state:
         return RedirectResponse("/#sso_error=1", status_code=302)
-    nonce = sso.pop_state(state)
+    binder = request.cookies.get(sso.BINDER_COOKIE)
+    nonce = sso.pop_state(state, binder)
     if nonce is None:
         return RedirectResponse("/#sso_error=1", status_code=302)
     try:
@@ -475,23 +491,59 @@ def sso_callback(request: Request, code: str | None = None, state: str | None = 
         return RedirectResponse("/#sso_error=1", status_code=302)
 
     ident = sso.claims_identity(claims)
-    user = db.get_user_by_username(ident["username"]) if ident.get("username") else None
+    subject = ident.get("subject")
+    if not subject:
+        return RedirectResponse("/#sso_error=1", status_code=302)
+    # Accounts are bound to the IdP's immutable (issuer, sub) — never looked up
+    # by username/preferred_username, which users can often edit at the IdP.
+    user = db.get_user_by_sso_subject(subject)
+    if not user and ident.get("email") and ident.get("email_verified"):
+        # One-time link of an account an admin pre-created: only via an email
+        # the IdP has verified, only if it matches exactly one unlinked account.
+        matches = [u for u in db.find_users_by_email(ident["email"])
+                   if not u.get("sso_subject")]
+        if len(matches) == 1:
+            user = matches[0]
+            db.set_sso_subject(user["id"], subject)
+            db.audit("sso_link", actor_id=user["id"], org_id=user["org_id"],
+                     ip=auth._client_ip(request))
     if not user:
         if not sso.AUTO_PROVISION:
             return RedirectResponse("/#sso_error=noaccount", status_code=302)
         org = db.first_org()
-        if not org:
-            return RedirectResponse("/#sso_error=1", status_code=302)
+        username = (ident.get("username") or "")[:150]
+        # Never merge into an existing account that merely shares the name.
+        if not org or not username or db.get_user_by_username(username):
+            return RedirectResponse("/#sso_error=noaccount", status_code=302)
         import secrets as _secrets
-        user = db.create_user(org["id"], ident["username"], _secrets.token_urlsafe(24),
+        user = db.create_user(org["id"], username, _secrets.token_urlsafe(24),
                               role=sso.DEFAULT_ROLE, email=ident.get("email"))
+        db.set_sso_subject(user["id"], subject)
     if not user["is_active"]:
         return RedirectResponse("/#sso_error=disabled", status_code=302)
     token = db.create_session(user["id"])
     db.mark_login(user["id"])
     db.audit("sso_login", actor_id=user["id"], org_id=user["org_id"],
-             ip=request.client.host if request.client else None)
-    return RedirectResponse(f"/#sso={token}", status_code=302)
+             ip=auth._client_ip(request))
+    # The fragment carries a short-lived one-time code, not the session token;
+    # only the browser holding the binder cookie can redeem it.
+    return RedirectResponse(f"/#sso={sso.new_handoff(token, binder)}", status_code=302)
+
+
+class SsoExchangeIn(BaseModel):
+    code: str = Field(min_length=1, max_length=128)
+
+
+@app.post("/api/auth/sso/exchange")
+def sso_exchange(body: SsoExchangeIn, request: Request):
+    from . import sso
+    token = sso.redeem_handoff(body.code, request.cookies.get(sso.BINDER_COOKIE))
+    user = db.resolve_session(token) if token else None
+    if not user:
+        raise HTTPException(status_code=400, detail="Invalid or expired sign-in code")
+    resp = JSONResponse({"token": token, "user": _public_user(user)})
+    resp.delete_cookie(sso.BINDER_COOKIE, path="/api/auth/sso")
+    return resp
 
 
 def _public_user(u: dict) -> dict:
@@ -567,6 +619,7 @@ import re as _re
 
 _HEX_RE = _re.compile(r"^#[0-9A-Fa-f]{6}$")
 _MAX_LOGO_BYTES = 262_144  # 256 KiB
+_MAX_IMPORT_FINDINGS = 2000
 
 
 class BrandingIn(BaseModel):
@@ -607,9 +660,18 @@ async def upload_logo(request: Request, file: UploadFile = File(...),
         raise HTTPException(status_code=413, detail="Logo too large (max 256 KiB)")
     if not data:
         raise HTTPException(status_code=400, detail="Empty file")
-    ct = file.content_type or "image/png"
-    if not ct.startswith("image/"):
-        raise HTTPException(status_code=400, detail="Logo must be an image")
+    # Trust the bytes, not the client's Content-Type: raster images only
+    # (an SVG can carry script and would be served back from our own origin).
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        ct = "image/png"
+    elif data.startswith(b"\xff\xd8\xff"):
+        ct = "image/jpeg"
+    elif data[:6] in (b"GIF87a", b"GIF89a"):
+        ct = "image/gif"
+    elif data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        ct = "image/webp"
+    else:
+        raise HTTPException(status_code=400, detail="Logo must be a PNG, JPEG, GIF or WebP image")
     import base64
     uri = f"data:{ct};base64," + base64.b64encode(data).decode("ascii")
     db.set_branding(user["org_id"], {"logo_data_uri": uri})
@@ -774,11 +836,47 @@ def delete_engagement(eid: str, request: Request,
 def purge_engagement(eid: str, request: Request,
                      user: dict = Depends(auth.require_role("admin"))):
     """Hard delete (admin only) — irreversible, for right-to-erasure requests."""
+    evidence_ids = db.evidence_ids_for_engagement(eid, user["org_id"])
     if not db.purge_engagement(eid, user["org_id"]):
         raise HTTPException(status_code=404, detail="Engagement not found")
+    for evid in evidence_ids:  # erase the stored bytes, not just the rows
+        evidence_store.remove(user["org_id"], evid)
     db.audit("engagement_purge", actor_id=user["id"], org_id=user["org_id"],
              target_id=eid, ip=getattr(request.state, "client_ip", None))
     return Response(status_code=204)
+
+
+def _attachment(name: str | None, ext: str) -> dict:
+    """A Content-Disposition header that is safe for any engagement name:
+    an ASCII fallback plus an RFC 5987 UTF-8 form (no CR/LF/quote injection,
+    no crash on non-Latin-1 names)."""
+    from urllib.parse import quote
+    base = "".join(ch for ch in (name or "") if ch.isprintable() and ch not in '"\\/;')[:120].strip()
+    base = base or "engagement"
+    ascii_name = base.encode("ascii", "ignore").decode("ascii").strip() or "engagement"
+    return {"Content-Disposition":
+            f'attachment; filename="{ascii_name}{ext}"; filename*=UTF-8\'\'{quote(base + ext)}'}
+
+
+# What a public share link exposes: the client-facing fields only — no internal
+# status history (usernames, retest notes), tags, ids, operators or step notes.
+_SHARE_FINDING_FIELDS = (
+    "title", "severity", "status", "cvss_score", "cvss_vector", "cwe",
+    "affected_assets", "description", "impact", "reproduction", "remediation",
+    "technique_ids", "references", "evidence",
+)
+_SHARE_STEP_FIELDS = ("index", "name", "technique_id", "tactic", "outcome")
+
+
+def _public_projection(rep: dict) -> dict:
+    out = dict(rep)
+    out["findings"] = [{k: f.get(k) for k in _SHARE_FINDING_FIELDS if k in f}
+                       for f in rep.get("findings", [])]
+    out["steps"] = [{k: s.get(k) for k in _SHARE_STEP_FIELDS if k in s}
+                    for s in rep.get("steps", [])]
+    if isinstance(rep.get("summary"), dict):
+        out["summary"] = {k: v for k, v in rep["summary"].items() if k != "operators"}
+    return out
 
 
 def _assemble_report(eid: str, org_id: str) -> dict:
@@ -817,13 +915,13 @@ def engagement_report(eid: str, format: str = "json",
         return Response(
             content=data,
             media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-            headers={"Content-Disposition": f'attachment; filename="{name}.docx"'},
+            headers=_attachment(name, ".docx"),
         )
     if format == "pdf":
         from . import report_export
         data = report_export.to_pdf(rep)
         return Response(content=data, media_type="application/pdf",
-                        headers={"Content-Disposition": f'attachment; filename="{name}.pdf"'})
+                        headers=_attachment(name, ".pdf"))
     if format != "json":
         raise HTTPException(status_code=400, detail="Unsupported format")
     return rep
@@ -843,7 +941,7 @@ def navigator_layer(eid: str, user: dict = Depends(auth.current_user)):
     return Response(
         content=_json.dumps(layer, indent=2),
         media_type="application/json",
-        headers={"Content-Disposition": f'attachment; filename="{name}.navigator.json"'},
+        headers=_attachment(name, ".navigator.json"),
     )
 
 
@@ -884,7 +982,7 @@ def public_share(token: str):
     s = db.resolve_share(token)
     if not s:
         raise HTTPException(status_code=404, detail="This link is invalid or has expired")
-    rep = _assemble_report(s["engagement_id"], s["org_id"])
+    rep = _public_projection(_assemble_report(s["engagement_id"], s["org_id"]))
     rep["shared"] = True
     return rep
 
@@ -903,11 +1001,11 @@ def public_share_download(token: str, format: str = "pdf"):
         return Response(
             content=report_export.to_docx(rep),
             media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-            headers={"Content-Disposition": f'attachment; filename="{name}.docx"'})
+            headers=_attachment(name, ".docx"))
     if format == "pdf":
         from . import report_export
         return Response(content=report_export.to_pdf(rep), media_type="application/pdf",
-                        headers={"Content-Disposition": f'attachment; filename="{name}.pdf"'})
+                        headers=_attachment(name, ".pdf"))
     raise HTTPException(status_code=400, detail="Unsupported format")
 
 
@@ -1138,7 +1236,7 @@ def save_finding_to_library(fid: str, request: Request,
 # ── Scan import (Bulwark / SARIF → findings) ─────────────────────
 
 @app.post("/api/imports", status_code=201)
-async def import_scan(
+def import_scan(
     request: Request,
     file: UploadFile = File(...),
     engagement_id: str = Form(...),
@@ -1148,7 +1246,7 @@ async def import_scan(
     under an engagement. A pure parse of the uploaded file — nothing is run."""
     from . import importers
     cap = evidence_store.MAX_EVIDENCE_BYTES
-    contents = await file.read(cap + 1)
+    contents = file.file.read(cap + 1)
     if len(contents) > cap:
         raise HTTPException(status_code=413, detail="Import file too large")
     if not contents:
@@ -1164,11 +1262,33 @@ async def import_scan(
         source, parsed = importers.parse(data)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
+    except (AttributeError, TypeError, KeyError):
+        raise HTTPException(status_code=400, detail="File is not a recognised scan format")
+    if len(parsed) > _MAX_IMPORT_FINDINGS:
+        raise HTTPException(
+            status_code=413,
+            detail=f"Too many findings in one import (max {_MAX_IMPORT_FINDINGS})")
+
+    # Imported findings go through the same validation as hand-entered ones.
+    clean = []
+    for fd in parsed:
+        try:
+            fd = dict(fd)
+            for k in ("description", "impact", "reproduction", "remediation"):
+                if isinstance(fd.get(k), str):
+                    fd[k] = fd[k][:20000]
+            if isinstance(fd.get("title"), str):
+                fd["title"] = fd["title"][:300]
+            clean.append(FindingIn(**fd).model_dump())
+        except (ValidationError, TypeError):
+            raise HTTPException(status_code=400,
+                                detail="Import contains a malformed finding")
 
     created = []
-    for fd in parsed:
+    for fd in clean:
+        fd["engagement_id"] = engagement_id
         f = db.create_finding(user["org_id"], user["id"], engagement_id,
-                              _finalize_finding(dict(fd)))
+                              _finalize_finding(fd))
         created.append({"id": f["id"], "title": f["title"], "severity": f.get("severity")})
     db.audit("scan_import", actor_id=user["id"], org_id=user["org_id"],
              target_id=engagement_id, ip=getattr(request.state, "client_ip", None),
@@ -1326,7 +1446,7 @@ def download_evidence(eid: str, user: dict = Depends(auth.current_user)):
         content=data,
         media_type="application/octet-stream",
         headers={
-            "Content-Disposition": f'attachment; filename="{filename}"',
+            **_attachment(filename, ""),
             "X-Content-Type-Options": "nosniff",
         },
     )

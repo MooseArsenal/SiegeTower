@@ -436,6 +436,11 @@ def to_pdf(ctx: dict) -> bytes:
         Image, PageBreak, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle,
     )
     from xml.sax.saxutils import escape
+    # Defence in depth: paragraph markup must never make the server fetch a
+    # remote resource (e.g. an <img src="http://…"> smuggled into report text).
+    from reportlab import rl_config
+    rl_config.trustedHosts = ["siege-tower.invalid"]
+    rl_config.trustedSchemes = ["data"]
 
     eng = ctx["engagement"]
     roe = ctx.get("roe", {})
@@ -565,7 +570,7 @@ def to_pdf(ctx: dict) -> bytes:
     for s in steps:
         story.append(Paragraph(
             f"<b>{s.get('index', 0) + 1}. {esc(s.get('name') or s.get('technique_id'))} — "
-            f"{_lbl(s.get('outcome'))}</b>", h2))
+            f"{esc(_lbl(s.get('outcome')))}</b>", h2))
         meta_bits = [s.get("technique_id"), _lbl(s.get("tactic"))]
         if s.get("operator"):
             meta_bits.append(f"operator {s['operator']}")

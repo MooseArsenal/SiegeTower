@@ -54,23 +54,57 @@ def discovery() -> dict:
     return _disc_cache
 
 
-# state -> (nonce, expires_at); short-lived, in-process (single worker).
-_states: dict[str, tuple[str, float]] = {}
+# The whole flow is bound to the browser that started it: /sso/login sets a
+# random HttpOnly cookie (the "binder"), and both the callback and the final
+# code-for-session exchange require it. Without that, an attacker could hand a
+# victim their own callback URL or session and sign the victim in as the
+# attacker (login CSRF / session fixation).
+BINDER_COOKIE = "siege_sso"
+
+# state -> (nonce, binder, expires_at); short-lived, in-process (single worker).
+_states: dict[str, tuple[str, str, float]] = {}
+# one-time code -> (session token, binder, expires_at)
+_handoffs: dict[str, tuple[str, str, float]] = {}
+_MAX_PENDING = 5000
 
 
-def new_state() -> tuple[str, str]:
+def _sweep(table: dict) -> None:
     now = time.time()
-    for k, (_n, exp) in list(_states.items()):
-        if exp < now:
-            _states.pop(k, None)
-    state, nonce = secrets.token_urlsafe(24), secrets.token_urlsafe(24)
-    _states[state] = (nonce, now + 600)
-    return state, nonce
+    for k, v in list(table.items()):
+        if v[-1] < now:
+            table.pop(k, None)
+    while len(table) > _MAX_PENDING:      # bound memory under a flood
+        table.pop(next(iter(table)), None)
 
 
-def pop_state(state: str) -> str | None:
+def new_state() -> tuple[str, str, str]:
+    _sweep(_states)
+    state, nonce, binder = (secrets.token_urlsafe(24) for _ in range(3))
+    _states[state] = (nonce, binder, time.time() + 600)
+    return state, nonce, binder
+
+
+def pop_state(state: str, binder: str | None) -> str | None:
     v = _states.pop(state, None)
-    if not v or v[1] < time.time():
+    if not v or v[2] < time.time():
+        return None
+    if not binder or not secrets.compare_digest(v[1], binder):
+        return None
+    return v[0]
+
+
+def new_handoff(session_token: str, binder: str) -> str:
+    _sweep(_handoffs)
+    code = secrets.token_urlsafe(24)
+    _handoffs[code] = (session_token, binder, time.time() + 120)
+    return code
+
+
+def redeem_handoff(code: str, binder: str | None) -> str | None:
+    v = _handoffs.pop(code, None)
+    if not v or v[2] < time.time():
+        return None
+    if not binder or not secrets.compare_digest(v[1], binder):
         return None
     return v[0]
 
@@ -131,9 +165,19 @@ def verify_id_token(id_token: str, nonce: str | None) -> dict:
 
 
 def claims_identity(claims: dict) -> dict:
+    """Extract the identity from verified claims.
+
+    ``subject`` (issuer + sub) is the only stable, IdP-controlled identifier and
+    is what accounts are bound to. ``username`` / ``email`` are user-editable at
+    many IdPs, so they are display values only — never an account lookup key,
+    except a *verified* email for the one-time link of a pre-created account.
+    """
+    sub, iss = claims.get("sub"), claims.get("iss")
+    email = claims.get("email")
     return {
-        "sub": claims.get("sub"),
-        "username": (claims.get("preferred_username") or claims.get("email")
-                     or claims.get("sub")),
-        "email": claims.get("email"),
+        "sub": sub,
+        "subject": f"{iss}|{sub}" if sub and iss else None,
+        "username": (claims.get("preferred_username") or email or sub),
+        "email": email,
+        "email_verified": claims.get("email_verified") is True,
     }

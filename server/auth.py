@@ -21,10 +21,19 @@ def _client_ip(request: Request) -> str:
     to (behind a known proxy), to avoid spoofing the rate-limit / audit key."""
     import os
     if os.environ.get("SIEGE_TRUST_PROXY") == "1":
+        # The rightmost entry is the one appended by our own proxy; anything
+        # to its left is supplied by the client and can be forged.
         xff = request.headers.get("x-forwarded-for")
         if xff:
-            return xff.split(",")[0].strip()
+            last = xff.split(",")[-1].strip()
+            if last:
+                return last
     return request.client.host if request.client else "unknown"
+
+
+_MUST_CHANGE_ALLOWED = frozenset({
+    "/api/auth/me", "/api/auth/change-password", "/api/auth/logout",
+})
 
 
 async def current_user(
@@ -41,6 +50,10 @@ async def current_user(
                             headers={"WWW-Authenticate": "Bearer"})
     request.state.user = user
     request.state.client_ip = _client_ip(request)
+    # A temporary (admin-issued) password only unlocks changing it — enforced
+    # here, not just in the browser.
+    if user.get("must_change_password") and request.url.path not in _MUST_CHANGE_ALLOWED:
+        raise HTTPException(status_code=403, detail="Password change required")
     return user
 
 
