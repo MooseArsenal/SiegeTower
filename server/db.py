@@ -158,6 +158,14 @@ def init_db() -> None:
                 ip TEXT,
                 detail TEXT
             );
+            CREATE TABLE IF NOT EXISTS ai_usage (
+                user_id TEXT NOT NULL,
+                day TEXT NOT NULL,
+                calls INTEGER NOT NULL DEFAULT 0,
+                input_tokens INTEGER NOT NULL DEFAULT 0,
+                output_tokens INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (user_id, day)
+            );
             CREATE INDEX IF NOT EXISTS idx_eng_org ON engagements(org_id);
             CREATE INDEX IF NOT EXISTS idx_find_org ON findings(org_id);
             CREATE INDEX IF NOT EXISTS idx_find_eng ON findings(engagement_id);
@@ -864,3 +872,42 @@ def list_audit(org_id: str, limit: int = 200) -> list[dict]:
             (org_id, limit),
         ).fetchall()
     return [dict(r) for r in rows]
+
+
+# ── AI assist usage (per-user daily quota; counts only, never content) ──
+
+def _today() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%d")
+
+
+def ai_quota_take(user_id: str, limit: int) -> bool:
+    """Atomically reserve one AI call from the user's daily quota (UTC day).
+    Returns False when the quota is exhausted. Reserved before the call is
+    made, so failed and declined calls count too."""
+    day = _today()
+    with _conn() as c:
+        c.execute("INSERT OR IGNORE INTO ai_usage (user_id, day) VALUES (?,?)",
+                  (user_id, day))
+        cur = c.execute(
+            "UPDATE ai_usage SET calls = calls + 1 WHERE user_id=? AND day=? AND calls < ?",
+            (user_id, day, limit),
+        )
+        return cur.rowcount > 0
+
+
+def ai_usage_add_tokens(user_id: str, input_tokens: int, output_tokens: int) -> None:
+    with _conn() as c:
+        c.execute(
+            "UPDATE ai_usage SET input_tokens = input_tokens + ?, "
+            "output_tokens = output_tokens + ? WHERE user_id=? AND day=?",
+            (int(input_tokens), int(output_tokens), user_id, _today()),
+        )
+
+
+def ai_usage_today(user_id: str) -> dict:
+    with _conn() as c:
+        row = c.execute(
+            "SELECT calls, input_tokens, output_tokens FROM ai_usage WHERE user_id=? AND day=?",
+            (user_id, _today()),
+        ).fetchone()
+    return dict(row) if row else {"calls": 0, "input_tokens": 0, "output_tokens": 0}

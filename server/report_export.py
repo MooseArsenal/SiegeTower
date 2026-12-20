@@ -227,6 +227,35 @@ def _severity_counts(findings: list[dict]) -> dict[str, int]:
     return counts
 
 
+_AI_LABEL = "AI-drafted"
+
+
+def _ai_draft_note(f: dict) -> str | None:
+    """Label for finding sections that hold an accepted, not-yet-edited AI draft."""
+    fields = [k for k in ("description", "impact", "remediation")
+              if k in (f.get("ai_drafted_fields") or [])]
+    if not fields:
+        return None
+    return f"{_AI_LABEL} (not yet edited): " + ", ".join(k.title() for k in fields)
+
+
+def _ai_plan_note_lines(ctx: dict) -> list[tuple[str, str]]:
+    """Kept AI plan notes as (heading, text) pairs — plain, untrusted strings
+    that each renderer must escape for its own format."""
+    notes = ctx.get("ai_plan_notes") or {}
+    out: list[tuple[str, str]] = []
+    for s in notes.get("steps") or []:
+        out.append((f"Step {s.get('step', '?')} · {s.get('tid', '')} {s.get('name') or ''}".strip(),
+                    str(s.get("rationale") or "")))
+    for d in notes.get("detections") or []:
+        head = f"Detection · {d.get('technique_id', '')} {d.get('name') or ''}".strip()
+        if d.get("telemetry"):
+            out.append((head + " — telemetry", "; ".join(map(str, d["telemetry"]))))
+        if d.get("detections"):
+            out.append((head + " — detections", "; ".join(map(str, d["detections"]))))
+    return out
+
+
 def _now_str() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
 
@@ -327,8 +356,11 @@ def to_docx(ctx: dict) -> bytes:
     _h1("Rules of engagement")
     for k, v in (("In-scope platforms", roe.get("scope_platforms")),
                  ("In-scope targets", roe.get("in_scope_targets")),
+                 ("Out of scope", roe.get("out_of_scope")),
                  ("Restrictions", roe.get("restrictions")),
-                 ("Time budget (h)", roe.get("time_budget_hours"))):
+                 ("Forbidden techniques", roe.get("forbidden_technique_ids")),
+                 ("Time budget (h)", roe.get("time_budget_hours")),
+                 ("RoE notes", roe.get("roe_notes"))):
         p = doc.add_paragraph()
         p.add_run(f"{k}: ").bold = True
         p.add_run(", ".join(map(str, v)) if isinstance(v, list) else (str(v) if v else "—"))
@@ -380,6 +412,9 @@ def to_docx(ctx: dict) -> bytes:
             p = doc.add_paragraph()
             p.add_run("CVSS: ").bold = True
             p.add_run(f"{cvss}" + (f"  ({f.get('cvss_vector')})" if f.get("cvss_vector") else ""))
+        ai_note = _ai_draft_note(f)
+        if ai_note:
+            doc.add_paragraph().add_run(ai_note).italic = True
         for label, key in (("Status", "status"), ("Affected assets", "affected_assets"),
                            ("Description", "description"), ("Impact", "impact"),
                            ("Reproduction", "reproduction"), ("Remediation", "remediation"),
@@ -396,6 +431,17 @@ def to_docx(ctx: dict) -> bytes:
             p.add_run("Evidence: ").bold = True
             p.add_run("; ".join(
                 f"{e.get('filename','?')} (sha256 {str(e.get('sha256',''))[:12]}…)" for e in ev))
+
+    ai_lines = _ai_plan_note_lines(ctx)
+    if ai_lines:
+        _h1(f"Plan rationale and detection notes ({_AI_LABEL})")
+        doc.add_paragraph(
+            "Drafted by an AI assistant from the plan's ATT&CK techniques and kept by "
+            "the team; review before relying on it.").runs[0].italic = True
+        for head, text in ai_lines:
+            p = doc.add_paragraph()
+            p.add_run(f"{head}: ").bold = True
+            p.add_run(text)
 
     # Execution log.
     _h1("Execution log")
@@ -499,8 +545,11 @@ def to_pdf(ctx: dict) -> bytes:
     story.append(Paragraph("Rules of engagement", h1))
     for k, v in (("In-scope platforms", roe.get("scope_platforms")),
                  ("In-scope targets", roe.get("in_scope_targets")),
+                 ("Out of scope", roe.get("out_of_scope")),
                  ("Restrictions", roe.get("restrictions")),
-                 ("Time budget (h)", roe.get("time_budget_hours"))):
+                 ("Forbidden techniques", roe.get("forbidden_technique_ids")),
+                 ("Time budget (h)", roe.get("time_budget_hours")),
+                 ("RoE notes", roe.get("roe_notes"))):
         val = ", ".join(map(str, v)) if isinstance(v, list) else v
         story.append(Paragraph(f"<b>{k}:</b> {esc(val)}", body))
 
@@ -547,6 +596,9 @@ def to_pdf(ctx: dict) -> bytes:
         if f.get("cvss_score") is not None:
             story.append(Paragraph(
                 f"<b>CVSS:</b> {esc(f.get('cvss_score'))} {esc(f.get('cvss_vector') or '')}", body))
+        ai_note = _ai_draft_note(f)
+        if ai_note:
+            story.append(Paragraph(f"<i>{esc(ai_note)}</i>", body))
         for label, key in (("Status", "status"), ("Affected assets", "affected_assets"),
                            ("Description", "description"), ("Impact", "impact"),
                            ("Reproduction", "reproduction"), ("Remediation", "remediation"),
@@ -562,6 +614,16 @@ def to_pdf(ctx: dict) -> bytes:
                 f"{e.get('filename','?')} (sha256 {str(e.get('sha256',''))[:12]}…)" for e in ev)
             story.append(Paragraph(f"<b>Evidence:</b> {esc(shown)}", body))
         story.append(Spacer(1, 6))
+
+    ai_lines = _ai_plan_note_lines(ctx)
+    if ai_lines:
+        story.append(Paragraph(esc(f"Plan rationale and detection notes ({_AI_LABEL})"), h1))
+        story.append(Paragraph(
+            "<i>Drafted by an AI assistant from the plan's ATT&amp;CK techniques and kept by "
+            "the team; review before relying on it.</i>", body))
+        for head, text in ai_lines:
+            # Model-written text: escaped like every other untrusted string.
+            story.append(Paragraph(f"<b>{esc(head)}:</b> {esc(text)}", body))
 
     story.append(Paragraph("Execution log", h1))
     steps = ctx.get("steps", [])
