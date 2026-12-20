@@ -242,9 +242,11 @@ function renderBoard(){
       <svg width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M12 3v18M3 12h18" stroke-dasharray="2 2"/><rect x="7" y="7" width="10" height="10" rx="2"/></svg>
       <div class="t">Lay out your line of march</div>
       <div class="s">Drag pieces from the library, or click a piece to place it here.</div></div>`;
+    if(window.stLoop) window.stLoop.afterBoard();
     return;
   }
   state.plan.forEach((slot,i)=>board.appendChild(slotEl(slot,i)));
+  if(window.stLoop) window.stLoop.afterBoard();
 }
 function slotEl(slot,i){
   const p=PB[slot.tid]; const open=state.open.has(slot.uid);
@@ -410,6 +412,7 @@ function renderExecPanel(){
   $('#prevStep').onclick=()=>{ if(state.execIndex>0){ state.execIndex--; renderExecute(); } };
   $('#nextStep').onclick=()=>{ if(state.execIndex<n-1){ state.execIndex++; renderExecute(); } else { openReport(); } };
   renderFollowups();
+  if(window.stLoop) window.stLoop.afterExecPanel();
 }
 
 /* ── Follow-ups when a step fails ──────────────────────────────── */
@@ -525,6 +528,7 @@ function loadEngagement(h){
   $('#stepPlans').disabled=false; $('#stepBuild').disabled=false; $('#stepExecute').disabled=false;
   let i=state.plan.findIndex(s=>!RESOLVED.has(outcomeOf(s.uid))); state.execIndex=i<0?0:i;
   renderPalette(); renderBoard(); updateSummary(); renderExecute(); go('execute');
+  if(window.stLoop) window.stLoop.onEngagement();
 }
 
 /* ── Report ───────────────────────────────────────────────────── */
@@ -714,7 +718,8 @@ $('#homeBtn').addEventListener('click',()=>go('home'));
 $('#homeBtn').addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault(); go('home');}});
 $('#newEngBtn').onclick=()=>{ state.engagementId=null; state.plan=[]; state.logs={}; state.confirmed=false; state.aiPlanNotes=null;
   $('#fOutScope').value=''; $('#fForbidden').value=''; $('#fRoeNotes').value='';
-  resetAiPanels(); refreshAiStatus(); buildIntake(); syncChips(); go('intake'); };
+  resetAiPanels(); refreshAiStatus(); buildIntake(); syncChips(); go('intake');
+  if(window.stLoop) window.stLoop.onEngagement(); };
 $('#scratchHomeBtn').onclick=()=>{ buildIntake(); syncChips(); openBuilderScratch(); };
 $('#scratchBtn').onclick=openBuilderScratch;
 $('#genBtn').onclick=()=>{ buildPlans(); go('plans'); };

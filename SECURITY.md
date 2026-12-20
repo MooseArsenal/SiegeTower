@@ -60,10 +60,24 @@ app is usable but never open:
 | `SIEGETOWER_ATTACK_CACHE` | Path of the synced ATT&CK index. | `attack_index.cache.json` next to the database |
 | `SIEGETOWER_EVIDENCE_DIR` | Directory for uploaded evidence files (encrypted at rest, 0600). | `evidence_store/` next to the app |
 | `SIEGETOWER_MAX_EVIDENCE_BYTES` | Max size of a single evidence upload. | `26214400` (25 MiB) |
+| `SIEGETOWER_MAX_LAYER_BYTES` | Max size of an imported detection coverage layer. | `2097152` (2 MiB) |
 
 Every setting was previously named `SIEGE_*`. The old names are still read as a
 fallback, and the first use of one logs a single deprecation warning naming the
 `SIEGETOWER_*` variable to switch to (never its value).
+
+## Imported files
+
+Everything a user uploads is treated as hostile input. For each kind of import:
+the size is capped before parsing, the JSON is type-checked field by field and
+anything that is not the expected shape is refused with a 4xx, values are
+clipped, stored encrypted with the engagement, and shown in the UI as text
+nodes (never as markup). Nothing named inside a file — a link, a URL, a path —
+is ever opened or fetched.
+
+| Import | Route | Limit | Notes |
+| --- | --- | --- | --- |
+| Detection coverage (ATT&CK Navigator layer) | `POST /api/imports/coverage` | `SIEGETOWER_MAX_LAYER_BYTES` (default 2 MiB), 5000 techniques | Operator role; scoped to the caller's organisation; technique ids must be well-formed ATT&CK ids; only the status per technique, the layer's name and its generator/schema labels are kept. Audited as `coverage_import` / `coverage_delete`. |
 
 ## ATT&CK technique list (outbound request)
 

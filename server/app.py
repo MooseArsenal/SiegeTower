@@ -1437,6 +1437,79 @@ def import_scan(
     return {"source": source, "imported": len(created), "findings": created}
 
 
+# ── Detection coverage (Navigator layer → per-technique status) ──
+
+def _read_json_upload(file: UploadFile, cap: int, what: str):
+    """Read an uploaded JSON file under a hard size cap. Untrusted input."""
+    contents = file.file.read(cap + 1)
+    if len(contents) > cap:
+        raise HTTPException(status_code=413, detail=f"{what} too large")
+    if not contents:
+        raise HTTPException(status_code=400, detail="Empty file")
+    import json as _json
+    try:
+        return _json.loads(contents)
+    except (ValueError, RecursionError):
+        raise HTTPException(status_code=400, detail="File is not valid JSON")
+
+
+@app.post("/api/imports/coverage", status_code=201)
+def import_coverage(
+    request: Request,
+    file: UploadFile = File(...),
+    engagement_id: str = Form(..., max_length=64),
+    user: dict = Depends(auth.require_role("operator")),
+):
+    """Import an ATT&CK Navigator layer describing detection coverage for an
+    engagement. A pure parse of the uploaded file: nothing it names is opened
+    or fetched. Replaces any coverage imported earlier for the engagement."""
+    from . import coverage
+    if not db.get_engagement(engagement_id, user["org_id"]):
+        raise HTTPException(status_code=404, detail="Engagement not found")
+    data = _read_json_upload(file, coverage.MAX_LAYER_BYTES, "Coverage layer")
+    try:
+        parsed = coverage.parse_layer(data)
+    except coverage.LayerError as exc:
+        raise HTTPException(status_code=exc.status, detail=exc.detail)
+    parsed["imported_by"] = user["username"]
+    db.set_coverage(user["org_id"], engagement_id, user["id"], parsed)
+    db.audit("coverage_import", actor_id=user["id"], org_id=user["org_id"],
+             target_id=engagement_id, ip=getattr(request.state, "client_ip", None),
+             detail=(f"interpretation={parsed['interpretation']} "
+                     f"techniques={parsed['stats']['techniques']}"))
+    return _coverage_view(engagement_id, user["org_id"])
+
+
+def _coverage_view(eid: str, org_id: str) -> dict:
+    from . import coverage
+    e = db.get_engagement(eid, org_id)
+    if not e:
+        raise HTTPException(status_code=404, detail="Engagement not found")
+    out = coverage.view(db.get_coverage(eid, org_id), e.get("plan") or [], _PLAYS_BY_ID)
+    out["engagement_id"] = eid
+    return out
+
+
+@app.get("/api/engagements/{eid}/coverage")
+def get_coverage(eid: str, user: dict = Depends(auth.current_user)):
+    """Detection coverage for an engagement: per plan step whether its
+    technique is likely detected, partly detected, a blind spot or has no data,
+    summary counts, and the blind-spot techniques a plan could test."""
+    return _coverage_view(eid, user["org_id"])
+
+
+@app.delete("/api/engagements/{eid}/coverage", status_code=204)
+def delete_coverage(eid: str, request: Request,
+                    user: dict = Depends(auth.require_role("operator"))):
+    if not db.get_engagement(eid, user["org_id"]):
+        raise HTTPException(status_code=404, detail="Engagement not found")
+    if not db.delete_coverage(eid, user["org_id"]):
+        raise HTTPException(status_code=404, detail="No detection coverage imported")
+    db.audit("coverage_delete", actor_id=user["id"], org_id=user["org_id"],
+             target_id=eid, ip=getattr(request.state, "client_ip", None))
+    return Response(status_code=204)
+
+
 # ── Findings library ─────────────────────────────────────────────
 
 @app.get("/api/library")

@@ -96,6 +96,33 @@ you configure it and switch it on for an engagement.
 
   ![Field report: the attack-path graph and ATT&CK coverage heatmap over the engagement overview, with Markdown, DOCX, PDF, ATT&CK layer and share-link exports](docs/screenshots/report.png)
 
+## The engagement loop
+
+These work with AI assist off; none of them sends anything anywhere.
+
+- **Detection coverage** — on the Build screen, import an ATT&CK Navigator layer
+  that describes what the defenders detect (from the blue team, or from a
+  detection coverage layer another tool exported). Every plan step then shows
+  whether its technique is **likely detected**, **partly detected**, a **blind
+  spot** or has **no data**, with summary counts, a filter, and a list of
+  blind-spot techniques you can add to the plan to test the gap on purpose.
+
+  The layer is read in this order, and the panel says which reading was used:
+  1. each technique's `result` metadata (`detected` / `partial` / `missed`) —
+     the suite hand-off contract `moosearsenal-layer/1`, the reverse of the
+     layer Siege Tower exports;
+  2. otherwise each technique's `score`, placed on the layer's gradient (or
+     0–1 / 0–100): the bottom of the scale is a blind spot, the top third is
+     likely detected, anything between is partly detected;
+  3. otherwise whether the technique is listed and enabled (detected) or listed
+     as disabled (blind spot).
+
+  Retired technique ids are mapped to their current ones through the ATT&CK
+  index; a sub-technique with no entry inherits its parent's status. One layer
+  is kept per engagement (a new import replaces it), encrypted like the rest of
+  the engagement. A layer that records attack results rather than detections is
+  refused.
+
 ## AI assist (optional, off by default)
 
 Siege Tower can ask Anthropic's Claude to draft four things for a consultant to
@@ -153,7 +180,9 @@ siege_tower/        # the planning engine — zero dependencies, importable anyw
   cli.py            #   standalone command-line interface
 server/             # a thin FastAPI app wrapping the engine (SQLite persistence)
   ai_assist.py      #   optional LLM drafting (off by default; see "AI assist")
+  coverage.py       #   detection coverage import (Navigator layer → status per technique)
 web/                # the planner UI (fetches from the server; no build step)
+  loop.js, loop.css #   the engagement loop UI (text nodes only)
 integrations/bulwark/   # how to embed the engine in a larger platform
 tests/              # engine + API tests
 ```
@@ -170,6 +199,8 @@ All endpoints are planning/documentation only — none execute anything or conta
 | `GET`  | `/api/engagements/{id}/navigator` | export a MITRE ATT&CK Navigator layer (JSON) |
 | `POST/GET/DELETE` | `/api/engagements/{id}/shares`, `/api/shares/{id}` | create / list / revoke read-only client links |
 | `GET`  | `/api/share/{token}` (public) | client-facing read-only report + `/download` |
+| `POST` | `/api/imports/coverage` | import a Navigator layer of detection coverage for an engagement (operator; max 2 MiB) |
+| `GET/DELETE` | `/api/engagements/{id}/coverage` | per-step detection status, counts and blind spots / remove the imported layer |
 | `GET`  | `/api/engagements` | list saved engagements (with progress) |
 | `POST` | `/api/engagements` | save a new engagement |
 | `GET/PUT/DELETE` | `/api/engagements/{id}` | read / update / remove one |

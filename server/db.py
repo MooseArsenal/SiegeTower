@@ -7,6 +7,8 @@ Tables:
   * sessions     — opaque bearer tokens (stored only as a hash) with expiry
   * engagements  — the ROE + plan + documentation, an encrypted JSON blob,
                    scoped to an org and soft-deleted (never silently destroyed)
+  * detection_coverage — the detection coverage layer imported for an
+                   engagement (encrypted), one per engagement
   * audit_log    — append-only record of who did what, when
 
 The engagement blob holds only what the team types (client names, in-scope
@@ -166,6 +168,15 @@ def init_db() -> None:
                 input_tokens INTEGER NOT NULL DEFAULT 0,
                 output_tokens INTEGER NOT NULL DEFAULT 0,
                 PRIMARY KEY (user_id, day)
+            );
+            CREATE TABLE IF NOT EXISTS detection_coverage (
+                id TEXT PRIMARY KEY,
+                org_id TEXT NOT NULL REFERENCES orgs(id) ON DELETE CASCADE,
+                engagement_id TEXT NOT NULL REFERENCES engagements(id) ON DELETE CASCADE,
+                imported_by TEXT REFERENCES users(id) ON DELETE SET NULL,
+                data TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                UNIQUE (org_id, engagement_id)
             );
             CREATE INDEX IF NOT EXISTS idx_eng_org ON engagements(org_id);
             CREATE INDEX IF NOT EXISTS idx_find_org ON findings(org_id);
@@ -724,6 +735,43 @@ def delete_evidence(eid: str, org_id: str) -> bool:
 def purge_evidence(eid: str, org_id: str) -> bool:
     with _conn() as c:
         cur = c.execute("DELETE FROM evidence WHERE id=? AND org_id=?", (eid, org_id))
+        return cur.rowcount > 0
+
+
+# ── Detection coverage (one imported layer per engagement) ───────
+
+def set_coverage(org_id: str, engagement_id: str, imported_by: str, data: dict) -> dict:
+    """Store the detection coverage imported for an engagement, replacing any
+    earlier import. Encrypted like every other engagement record."""
+    now = _now()
+    body = {**data, "imported_at": now}
+    with _conn() as c:
+        c.execute("DELETE FROM detection_coverage WHERE org_id=? AND engagement_id=?",
+                  (org_id, engagement_id))
+        c.execute(
+            """INSERT INTO detection_coverage
+               (id, org_id, engagement_id, imported_by, data, created_at)
+               VALUES (?,?,?,?,?,?)""",
+            (_new_id(), org_id, engagement_id, imported_by, _encode(body), now),
+        )
+    return body
+
+
+def get_coverage(engagement_id: str, org_id: str) -> dict | None:
+    with _conn() as c:
+        row = c.execute(
+            "SELECT data FROM detection_coverage WHERE engagement_id=? AND org_id=?",
+            (engagement_id, org_id),
+        ).fetchone()
+    return _decode(row["data"]) if row else None
+
+
+def delete_coverage(engagement_id: str, org_id: str) -> bool:
+    with _conn() as c:
+        cur = c.execute(
+            "DELETE FROM detection_coverage WHERE engagement_id=? AND org_id=?",
+            (engagement_id, org_id),
+        )
         return cur.rowcount > 0
 
 
