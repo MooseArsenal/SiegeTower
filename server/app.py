@@ -1063,7 +1063,8 @@ def navigator_layer(eid: str, user: dict = Depends(auth.current_user)):
     if not e:
         raise HTTPException(status_code=404, detail="Engagement not found")
     findings = db.list_findings(user["org_id"], engagement_id=eid)
-    layer = navigator.build_layer(e, _PLAYS_BY_ID, findings)
+    layer = navigator.build_layer(e, _PLAYS_BY_ID, findings,
+                                  log_entries=db.list_log(eid, user["org_id"]))
     import json as _json
     name = (e.get("name") or "engagement").replace('"', "").replace("\n", "")
     return Response(
@@ -1071,6 +1072,79 @@ def navigator_layer(eid: str, user: dict = Depends(auth.current_user)):
         media_type="application/json",
         headers=_attachment(name, ".navigator.json"),
     )
+
+
+# ── Engagement log (append-only; see server/engagement_log.py) ───
+
+from . import engagement_log as _englog
+
+
+class EngagementLogIn(BaseModel):
+    """One log entry. The timestamp and the operator are never accepted from
+    the client (unknown fields are refused, not ignored): the server stamps the
+    time and records the signed-in user."""
+    model_config = {"extra": "forbid"}
+    step_uid: str = Field(min_length=1, max_length=64)
+    outcome: Literal[_englog.OUTCOMES]
+    target: str | None = Field(default=None, max_length=255, pattern=r"^[^<>\x00-\x1f\x7f]*$")
+    notes: str | None = _LONG
+    # A reference to evidence held elsewhere (file name, ticket id) — text only.
+    evidence_ref: str | None = Field(default=None, max_length=255, pattern=r"^[^<>\x00-\x1f\x7f]*$")
+    evidence_sha256: str | None = Field(default=None, pattern=r"^[0-9a-fA-F]{64}$")
+    # The id of an earlier entry for the same step that this one corrects.
+    supersedes: str | None = Field(default=None, min_length=1, max_length=64)
+
+
+@app.get("/api/engagements/{eid}/log")
+def list_engagement_log(eid: str, user: dict = Depends(auth.current_user)):
+    """The engagement's log in the order it was written, superseded entries
+    included and marked, plus the entry that currently stands for each step."""
+    e = db.get_engagement(eid, user["org_id"])
+    if not e:
+        raise HTTPException(status_code=404, detail="Engagement not found")
+    entries = db.list_log(eid, user["org_id"])
+    current = _englog.for_plan(entries, e.get("plan") or [])
+    return {"engagement_id": eid, "entries": entries,
+            "current": {uid: en["id"] for uid, en in current.items()}}
+
+
+@app.post("/api/engagements/{eid}/log", status_code=201)
+def append_engagement_log(eid: str, body: EngagementLogIn, request: Request,
+                          user: dict = Depends(auth.require_role("operator"))):
+    """Append one entry. Entries are never edited or deleted: to correct one,
+    append a new entry naming it in ``supersedes``."""
+    e = db.get_engagement(eid, user["org_id"])
+    if not e:
+        raise HTTPException(status_code=404, detail="Engagement not found")
+    step = next((s for s in e.get("plan") or [] if s.get("uid") == body.step_uid), None)
+    if not step:
+        raise HTTPException(status_code=400,
+                            detail="That step is not in the saved plan; save the plan first")
+    if body.evidence_sha256 and not (body.evidence_ref or "").strip():
+        raise HTTPException(status_code=400,
+                            detail="A SHA-256 needs an evidence reference to go with it")
+    if db.count_log(eid, user["org_id"]) >= _englog.MAX_ENTRIES:
+        raise HTTPException(status_code=413,
+                            detail=f"This engagement's log is full ({_englog.MAX_ENTRIES} entries)")
+    data = {
+        "technique_id": step.get("tid"),
+        "operator": user["username"],
+        "target": (body.target or "").strip() or None,
+        "outcome": body.outcome,
+        "notes": (body.notes or "").strip() or None,
+        "evidence_ref": (body.evidence_ref or "").strip() or None,
+        "evidence_sha256": body.evidence_sha256.lower() if body.evidence_sha256 else None,
+    }
+    try:
+        lid = db.append_log(user["org_id"], eid, user["id"], body.step_uid, data,
+                            supersedes=body.supersedes)
+    except db.LogConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    db.audit("engagement_log_append", actor_id=user["id"], org_id=user["org_id"],
+             target_id=eid, ip=getattr(request.state, "client_ip", None),
+             detail=f"entry={lid} step={body.step_uid} outcome={body.outcome}"
+                    + (f" supersedes={body.supersedes}" if body.supersedes else ""))
+    return next(en for en in db.list_log(eid, user["org_id"]) if en["id"] == lid)
 
 
 # ── Shareable report links (client portal) ───────────────────────

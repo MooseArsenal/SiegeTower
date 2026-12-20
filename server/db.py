@@ -9,6 +9,8 @@ Tables:
                    scoped to an org and soft-deleted (never silently destroyed)
   * detection_coverage — the detection coverage layer imported for an
                    engagement (encrypted), one per engagement
+  * engagement_log — append-only, timestamped record of what was done at each
+                   plan step (encrypted); corrections supersede, never edit
   * audit_log    — append-only record of who did what, when
 
 The engagement blob holds only what the team types (client names, in-scope
@@ -178,6 +180,29 @@ def init_db() -> None:
                 created_at TEXT NOT NULL,
                 UNIQUE (org_id, engagement_id)
             );
+            CREATE TABLE IF NOT EXISTS engagement_log (
+                seq INTEGER PRIMARY KEY AUTOINCREMENT,
+                id TEXT NOT NULL UNIQUE,
+                org_id TEXT NOT NULL REFERENCES orgs(id) ON DELETE CASCADE,
+                engagement_id TEXT NOT NULL REFERENCES engagements(id) ON DELETE CASCADE,
+                step_uid TEXT NOT NULL,
+                operator_id TEXT NOT NULL,
+                supersedes TEXT,
+                data TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_englog_eng ON engagement_log(org_id, engagement_id);
+            -- An entry can be superseded once: a second correction of the same
+            -- entry has to correct the correction.
+            CREATE UNIQUE INDEX IF NOT EXISTS idx_englog_supersedes
+                ON engagement_log(supersedes) WHERE supersedes IS NOT NULL;
+            -- Append-only, enforced below the application: no row is ever
+            -- rewritten. (Rows go only when their engagement is purged.)
+            CREATE TRIGGER IF NOT EXISTS engagement_log_append_only
+                BEFORE UPDATE ON engagement_log
+            BEGIN
+                SELECT RAISE(ABORT, 'engagement_log is append-only');
+            END;
             CREATE INDEX IF NOT EXISTS idx_eng_org ON engagements(org_id);
             CREATE INDEX IF NOT EXISTS idx_find_org ON findings(org_id);
             CREATE INDEX IF NOT EXISTS idx_find_eng ON findings(engagement_id);
@@ -773,6 +798,74 @@ def delete_coverage(engagement_id: str, org_id: str) -> bool:
             (engagement_id, org_id),
         )
         return cur.rowcount > 0
+
+
+# ── Engagement log (append-only; corrections supersede) ──────────
+
+class LogConflict(ValueError):
+    """The entry cannot be appended as asked (bad or already-used supersedes)."""
+
+
+def count_log(engagement_id: str, org_id: str) -> int:
+    with _conn() as c:
+        return c.execute(
+            "SELECT COUNT(*) AS n FROM engagement_log WHERE engagement_id=? AND org_id=?",
+            (engagement_id, org_id)).fetchone()["n"]
+
+
+def append_log(org_id: str, engagement_id: str, operator_id: str, step_uid: str,
+               data: dict, supersedes: str | None = None) -> str:
+    """Insert one log entry and return its id. The timestamp is the server's.
+    There is deliberately no update or delete counterpart to this function."""
+    lid = _new_id()
+    now = _now()
+    with _conn() as c:
+        if supersedes is not None:
+            row = c.execute(
+                "SELECT step_uid FROM engagement_log WHERE id=? AND org_id=? AND engagement_id=?",
+                (supersedes, org_id, engagement_id)).fetchone()
+            if not row:
+                raise LogConflict("The entry to correct was not found in this engagement's log")
+            if row["step_uid"] != step_uid:
+                raise LogConflict("A correction must be for the same plan step as the entry it corrects")
+        try:
+            c.execute(
+                """INSERT INTO engagement_log
+                   (id, org_id, engagement_id, step_uid, operator_id, supersedes, data, created_at)
+                   VALUES (?,?,?,?,?,?,?,?)""",
+                (lid, org_id, engagement_id, step_uid, operator_id, supersedes,
+                 _encode(data), now),
+            )
+        except sqlite3.IntegrityError as exc:
+            if supersedes is None or "UNIQUE" not in str(exc).upper():
+                raise
+            raise LogConflict("That entry has already been corrected; correct the newer entry instead")
+    return lid
+
+
+def list_log(engagement_id: str, org_id: str) -> list[dict]:
+    """Every entry of an engagement's log in append order, each marked with the
+    id of the entry that superseded it (if any)."""
+    with _conn() as c:
+        rows = c.execute(
+            "SELECT seq, id, step_uid, operator_id, supersedes, data, created_at "
+            "FROM engagement_log WHERE engagement_id=? AND org_id=? ORDER BY seq",
+            (engagement_id, org_id),
+        ).fetchall()
+    superseded_by = {r["supersedes"]: r["id"] for r in rows if r["supersedes"]}
+    out = []
+    for r in rows:
+        d = _decode(r["data"])
+        out.append({
+            "id": r["id"], "seq": r["seq"], "at": r["created_at"],
+            "step_uid": r["step_uid"], "technique_id": d.get("technique_id"),
+            "operator": d.get("operator"), "operator_id": r["operator_id"],
+            "target": d.get("target"), "outcome": d.get("outcome"),
+            "notes": d.get("notes"), "evidence_ref": d.get("evidence_ref"),
+            "evidence_sha256": d.get("evidence_sha256"),
+            "supersedes": r["supersedes"], "superseded_by": superseded_by.get(r["id"]),
+        })
+    return out
 
 
 # ── Engagement templates (reusable ROE presets) ─────────────────

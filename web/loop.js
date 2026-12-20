@@ -176,11 +176,128 @@ function covInit(){
   covRender();
 }
 
+/* ── 2. Engagement log (append-only) ──────────────────────────── */
+const LOG_OUTCOMES=[['succeeded','Succeeded'],['attempted','Attempted'],['stopped','Stopped']];
+const LOG_LABEL={succeeded:'Succeeded',attempted:'Attempted',stopped:'Stopped'};
+const elog={entries:[], msg:''};
+
+async function logLoad(){
+  elog.entries=[];
+  if(state.engagementId){
+    try{
+      const r=await api('/api/engagements/'+encodeURIComponent(state.engagementId)+'/log');
+      if(r.ok) elog.entries=(await r.json()).entries||[];
+    }catch(e){}
+  }
+  logRender();
+}
+function stamp(iso){ return String(iso||'').slice(0,19).replace('T',' ')+' UTC'; }
+
+function logEntryNode(e){
+  const row=h('div','log-entry'+(e.superseded_by?' superseded':''));
+  const head=h('div','log-entry-head');
+  head.appendChild(h('span','log-when',stamp(e.at)));
+  head.appendChild(h('span','log-oc log-oc-'+e.outcome, LOG_LABEL[e.outcome]||e.outcome));
+  head.appendChild(h('span','log-who',e.operator||'—'));
+  if(e.target) head.appendChild(h('span','log-target','target: '+e.target));
+  row.appendChild(head);
+  if(e.notes) row.appendChild(h('div','log-notes',e.notes));
+  if(e.evidence_ref){
+    row.appendChild(h('div','log-ev','evidence: '+e.evidence_ref+(e.evidence_sha256?'  ·  sha256 '+e.evidence_sha256:'')));
+  }
+  if(e.supersedes) row.appendChild(h('div','log-flag','Corrects an earlier entry.'));
+  if(e.superseded_by) row.appendChild(h('div','log-flag','Superseded by a later entry — kept for the record.'));
+  return row;
+}
+
+function logField(label, node){
+  const f=h('div','dfield'); f.appendChild(h('label',null,label)); f.appendChild(node); return f;
+}
+
+function logRender(){
+  const panel=document.querySelector('#execPanel .ex-body'); if(!panel) return;
+  const slot=state.plan[state.execIndex]; if(!slot) return;
+  let box=panel.querySelector('.log-box');
+  if(!box){
+    box=h('div','log-box doc-form');
+    const after=panel.querySelector('.doc-form');
+    if(after && after.nextSibling) panel.insertBefore(box, after.nextSibling); else panel.appendChild(box);
+  }
+  clear(box);
+  box.appendChild(h('div','df-h','Engagement log — what actually happened'));
+  box.appendChild(h('p','log-help','Append-only: each entry is stamped with the server time and your account. '
+    +'Entries are never edited or deleted; to fix one, add a correction that supersedes it.'));
+  const mine=elog.entries.filter(e=>e.step_uid===slot.uid);
+  const list=h('div','log-list');
+  if(!mine.length) list.appendChild(h('div','log-empty','No log entries for this step yet.'));
+  mine.forEach(e=>list.appendChild(logEntryNode(e)));
+  box.appendChild(list);
+  if(!canEdit()) return;
+
+  const form=h('div','log-form');
+  const oc=h('select'); oc.id='logOutcome';
+  LOG_OUTCOMES.forEach(([v,l])=>{ const o=h('option',null,l); o.value=v; oc.appendChild(o); });
+  const target=h('input'); target.id='logTarget'; target.maxLength=255; target.autocomplete='off';
+  target.placeholder='host, IP or URL this was run against';
+  const notes=h('textarea'); notes.id='logNotes'; notes.rows=3; notes.maxLength=20000;
+  notes.placeholder='What was done and what happened';
+  const ev=h('input'); ev.id='logEvidence'; ev.maxLength=255; ev.autocomplete='off';
+  ev.placeholder='evidence reference — a file name or ticket id (no upload)';
+  const sha=h('input'); sha.id='logSha'; sha.maxLength=64; sha.autocomplete='off'; sha.spellcheck=false;
+  sha.placeholder='optional SHA-256 of that evidence file (64 hex characters)';
+  const sup=h('select'); sup.id='logSupersedes';
+  const none=h('option',null,'New entry (corrects nothing)'); none.value=''; sup.appendChild(none);
+  mine.filter(e=>!e.superseded_by).forEach(e=>{
+    const o=h('option',null,'Correct the entry of '+stamp(e.at)+' ('+(LOG_LABEL[e.outcome]||e.outcome)+')');
+    o.value=e.id; sup.appendChild(o);
+  });
+  const row=h('div','log-row');
+  row.appendChild(logField('Outcome',oc)); row.appendChild(logField('Target',target));
+  form.appendChild(row);
+  form.appendChild(logField('Notes',notes));
+  const row2=h('div','log-row');
+  row2.appendChild(logField('Evidence reference',ev)); row2.appendChild(logField('SHA-256',sha));
+  form.appendChild(row2);
+  form.appendChild(logField('Correction',sup));
+  const bar=h('div','log-bar');
+  const add=h('button','btn btn-ghost','Append to log'); add.type='button'; add.id='logAppend';
+  const msg=h('span','fe-note',elog.msg); msg.id='logMsg';
+  add.onclick=()=>logAppend(slot.uid);
+  bar.appendChild(add); bar.appendChild(msg);
+  form.appendChild(bar);
+  box.appendChild(form);
+}
+
+async function logAppend(stepUid){
+  const msg=$('#logMsg'); const say=t=>{ elog.msg=t; if(msg) msg.textContent=t; };
+  const sha=$('#logSha').value.trim();
+  if(sha && !/^[0-9a-fA-F]{64}$/.test(sha)){ say('The SHA-256 must be 64 hexadecimal characters.'); return; }
+  if(sha && !$('#logEvidence').value.trim()){ say('Add the evidence reference the SHA-256 belongs to.'); return; }
+  const body={step_uid:stepUid, outcome:$('#logOutcome').value};
+  const target=$('#logTarget').value.trim(), notes=$('#logNotes').value.trim(), ev=$('#logEvidence').value.trim();
+  if(target) body.target=target;
+  if(notes) body.notes=notes;
+  if(ev) body.evidence_ref=ev;
+  if(sha) body.evidence_sha256=sha;
+  if($('#logSupersedes').value) body.supersedes=$('#logSupersedes').value;
+  say('Saving…');
+  try{
+    // The step has to exist in the saved plan before it can be logged against.
+    if(!(await saveEngagement())){ say('Could not save the engagement, so nothing was logged.'); return; }
+    const r=await api('/api/engagements/'+encodeURIComponent(state.engagementId)+'/log',
+      {method:'POST',body:JSON.stringify(body)});
+    const d=await jsonOf(r);
+    if(!r.ok){ say(detailOf(d,'The entry was not accepted. Check the target and evidence fields for unusual characters.')); return; }
+    elog.msg='Logged.';
+    await logLoad();
+  }catch(e){ say('Could not reach the server; nothing was logged.'); }
+}
+
 /* ── Hooks called from app.js ─────────────────────────────────── */
 window.stLoop={
   afterBoard(){ covDecorateBoard(); },
-  afterExecPanel(){ covDecorateExec(); },
-  onEngagement(){ cov.showBlind=false; covLoad(); },
+  afterExecPanel(){ covDecorateExec(); elog.msg=''; logRender(); },
+  onEngagement(){ cov.showBlind=false; covLoad(); logLoad(); },
 };
 covInit();
 })();

@@ -123,6 +123,17 @@ These work with AI assist off; none of them sends anything anywhere.
   the engagement. A layer that records attack results rather than detections is
   refused.
 
+- **Engagement log** — on the Execute screen, under the step notes, an
+  append-only record of what actually happened at each step: the time (set by
+  the server), the operator (the signed-in account — a name typed into a request
+  is refused), the target, the outcome (`succeeded` / `attempted` / `stopped`,
+  the hand-off contract's values), notes, and an evidence reference as text
+  (a file name or ticket id, optionally with the file's SHA-256 — nothing is
+  uploaded). An entry is never edited or deleted: a correction is a new entry
+  that supersedes the earlier one, and both stay visible. When a step has a log
+  entry, the exported ATT&CK Navigator layer takes that technique's `result`
+  from the log; steps without one fall back to the step documentation.
+
 ## AI assist (optional, off by default)
 
 Siege Tower can ask Anthropic's Claude to draft four things for a consultant to
@@ -181,6 +192,7 @@ siege_tower/        # the planning engine — zero dependencies, importable anyw
 server/             # a thin FastAPI app wrapping the engine (SQLite persistence)
   ai_assist.py      #   optional LLM drafting (off by default; see "AI assist")
   coverage.py       #   detection coverage import (Navigator layer → status per technique)
+  engagement_log.py #   the append-only engagement log
 web/                # the planner UI (fetches from the server; no build step)
   loop.js, loop.css #   the engagement loop UI (text nodes only)
 integrations/bulwark/   # how to embed the engine in a larger platform
@@ -201,6 +213,7 @@ All endpoints are planning/documentation only — none execute anything or conta
 | `GET`  | `/api/share/{token}` (public) | client-facing read-only report + `/download` |
 | `POST` | `/api/imports/coverage` | import a Navigator layer of detection coverage for an engagement (operator; max 2 MiB) |
 | `GET/DELETE` | `/api/engagements/{id}/coverage` | per-step detection status, counts and blind spots / remove the imported layer |
+| `GET/POST` | `/api/engagements/{id}/log` | read / append to the engagement log (append-only; `supersedes` corrects an entry; no edit or delete route exists) |
 | `GET`  | `/api/engagements` | list saved engagements (with progress) |
 | `POST` | `/api/engagements` | save a new engagement |
 | `GET/PUT/DELETE` | `/api/engagements/{id}` | read / update / remove one |

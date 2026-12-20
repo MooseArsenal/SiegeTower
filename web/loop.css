@@ -31,3 +31,27 @@
 .cov-blind-state{font-family:var(--mono); font-size:10.5px; color:var(--ink-faint)}
 .cov-panel .dl-btn[aria-pressed="true"]{background:var(--accent-weak); border-color:var(--accent)}
 .slot.cov-hidden{display:none}
+
+/* ── Engagement log ───────────────────────────────────────────── */
+.log-box{margin-top:16px}
+.log-help{font-size:12.5px; color:var(--ink-faint); margin:-6px 0 12px; line-height:1.5}
+.log-list{border:1px solid var(--line); border-radius:var(--radius-sm); background:var(--field); margin-bottom:14px;
+  max-height:300px; overflow:auto}
+.log-empty{padding:12px; font-size:13px; color:var(--ink-faint)}
+.log-entry{padding:10px 12px; border-bottom:1px solid var(--line)}
+.log-entry:last-child{border-bottom:0}
+.log-entry-head{display:flex; gap:10px; align-items:center; flex-wrap:wrap; font-family:var(--mono); font-size:11.5px; color:var(--ink-soft)}
+.log-when{color:var(--ink)}
+.log-oc{padding:1px 7px; border-radius:5px; border:1px solid var(--line-strong)}
+.log-oc-succeeded{border-color:var(--good); color:var(--good)}
+.log-oc-attempted{border-color:var(--warn); color:var(--warn)}
+.log-oc-stopped{border-color:var(--crit); color:var(--crit)}
+.log-notes{font-size:13.5px; color:var(--ink); margin-top:6px; white-space:pre-wrap; overflow-wrap:anywhere}
+.log-ev{font-family:var(--mono); font-size:11px; color:var(--ink-soft); margin-top:5px; overflow-wrap:anywhere}
+.log-flag{font-size:11.5px; color:var(--ink-faint); margin-top:4px; font-style:italic}
+.log-entry.superseded .log-notes, .log-entry.superseded .log-when, .log-entry.superseded .log-target{text-decoration:line-through; color:var(--ink-faint)}
+.log-entry.superseded{opacity:.75}
+.log-row{display:grid; grid-template-columns:1fr 2fr; gap:12px}
+.log-form select{width:100%; padding:9px 10px}
+.log-bar{display:flex; align-items:center; gap:12px}
+@media (max-width:720px){ .log-row{grid-template-columns:1fr} }
