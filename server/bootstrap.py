@@ -14,19 +14,23 @@ from __future__ import annotations
 import dataclasses
 from collections import Counter
 
-from siege_tower import BoxType, EngagementInput, Objective, build_plans
+from siege_tower import BoxType, EngagementInput, Objective, attack_index, build_plans
 from siege_tower.capabilities import CAPABILITY_LABELS
 from siege_tower.playbook import DEFAULT_PLAYBOOK
 from siege_tower.schema import Platform, Restriction, Tactic
 from siege_tower.tools import tools_for
 from siege_tower.version import playbook_meta
 
-_TACTIC_ORDER = [
-    "reconnaissance", "resource-development", "initial-access", "execution",
-    "persistence", "privilege-escalation", "defense-evasion", "credential-access",
-    "discovery", "lateral-movement", "collection", "command-and-control",
-    "exfiltration", "impact",
-]
+
+def _tactic_order() -> list[str]:
+    """Kill-chain order from the ATT&CK index. The retired 'defense-evasion'
+    tactic keeps a place (where MITRE's Stealth now sits) so plays and stored
+    engagements that still carry it are shown rather than dropped."""
+    order = attack_index.tactic_order()
+    if "defense-evasion" not in order:
+        at = order.index("stealth") if "stealth" in order else len(order)
+        order.insert(at, "defense-evasion")
+    return order
 
 
 def _opts(enum_cls):
@@ -37,6 +41,8 @@ def _opts(enum_cls):
 def _piece(p):
     return {
         "technique_id": p.technique_id, "name": p.name, "tactic": p.tactic.value,
+        # Official ATT&CK technique name, from the live index (None if unknown).
+        "attack_name": attack_index.technique_name(p.technique_id),
         "summary": p.summary, "objective": p.objective,
         "prerequisite_note": p.prerequisite_note,
         "provides": [CAPABILITY_LABELS.get(c, c) for c in sorted(p.provides)],
@@ -77,7 +83,11 @@ def build_bootstrap() -> dict:
             "platforms": _opts(Platform), "restrictions": _opts(Restriction),
         },
         "playbook": playbook,
-        "tactic_order": [t for t in _TACTIC_ORDER if any(p["tactic"] == t for p in playbook)],
+        "tactic_order": [t for t in _tactic_order() if any(p["tactic"] == t for p in playbook)],
+        "tactic_order_all": _tactic_order(),
+        "tactic_names": {**attack_index.tactic_names(),
+                         **({} if "defense-evasion" in attack_index.tactic_names()
+                            else {"defense-evasion": "Defense Evasion"})},
         "playbook_stats": {
             "total": len(DEFAULT_PLAYBOOK),
             "by_tactic": dict(Counter(p.tactic.value for p in DEFAULT_PLAYBOOK)),

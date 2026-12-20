@@ -11,12 +11,12 @@ ADMIN_PW = "test-admin-pw-123"
 
 @pytest.fixture()
 def env(tmp_path, monkeypatch):
-    monkeypatch.setenv("SIEGE_DB", str(tmp_path / "sh.db"))
-    monkeypatch.setenv("SIEGE_EVIDENCE_DIR", str(tmp_path / "ev"))
-    monkeypatch.setenv("SIEGE_ADMIN_PASSWORD", ADMIN_PW)
-    monkeypatch.setenv("SIEGE_ADMIN_USERNAME", "admin")
+    monkeypatch.setenv("SIEGETOWER_DB", str(tmp_path / "sh.db"))
+    monkeypatch.setenv("SIEGETOWER_EVIDENCE_DIR", str(tmp_path / "ev"))
+    monkeypatch.setenv("SIEGETOWER_ADMIN_PASSWORD", ADMIN_PW)
+    monkeypatch.setenv("SIEGETOWER_ADMIN_USERNAME", "admin")
     from server.security import generate_key
-    monkeypatch.setenv("SIEGE_ENCRYPTION_KEY", generate_key())
+    monkeypatch.setenv("SIEGETOWER_ENCRYPTION_KEY", generate_key())
     import server.security as sec; importlib.reload(sec)
     import server.db as db; importlib.reload(db)
     import server.app as app_mod; importlib.reload(app_mod)
@@ -87,7 +87,7 @@ def test_expired_link_404(client, eng, env):
         db.get_user_by_username("admin")["org_id"], eid,
         db.get_user_by_username("admin")["id"], ttl_days=1)
     import sqlite3, os
-    con = sqlite3.connect(os.environ["SIEGE_DB"])
+    con = sqlite3.connect(os.environ["SIEGETOWER_DB"])
     con.execute("UPDATE shares SET expires_at=? WHERE id=?",
                 ("2000-01-01T00:00:00+00:00", share["id"]))
     con.commit(); con.close()

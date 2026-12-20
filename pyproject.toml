@@ -30,6 +30,10 @@ siege-tower-server = "server.__main__:main"
 [tool.setuptools]
 packages = ["siege_tower", "server"]
 
+[tool.setuptools.package-data]
+# The bundled ATT&CK index snapshot ships with the engine.
+siege_tower = ["data/*.json"]
+
 [tool.pytest.ini_options]
 pythonpath = ["."]
 testpaths = ["tests"]

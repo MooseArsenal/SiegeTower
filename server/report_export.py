@@ -33,6 +33,7 @@ _TACTIC_COLOR = {
     "reconnaissance": "6B7F8C", "resource-development": "6B5B41",
     "initial-access": "9C3B2E", "execution": "A9822C", "persistence": "7A6A9C",
     "privilege-escalation": "B06A2E", "defense-evasion": "7C6A55",
+    "stealth": "7C6A55", "defense-impairment": "6A5A7C",
     "credential-access": "4E7C6B", "discovery": "3C5A6B",
     "lateral-movement": "8A6D3B", "collection": "5E6B2C",
     "command-and-control": "6B5B41", "exfiltration": "97362A", "impact": "5A3A3A",
@@ -260,6 +261,11 @@ def _now_str() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
 
 
+def _tech_label(s: dict) -> str:
+    from .report import _tech_label as _tl
+    return _tl(s)
+
+
 def _lbl(v) -> str:
     return str(v).replace("_", " ").replace("-", " ").title() if v else "—"
 
@@ -451,7 +457,7 @@ def to_docx(ctx: dict) -> bytes:
     for s in steps:
         h = doc.add_heading(level=3)
         h.add_run(f"{s.get('index', 0) + 1}. {s.get('name') or s.get('technique_id')} — {_lbl(s.get('outcome'))}")
-        meta_bits = [s.get("technique_id"), _lbl(s.get("tactic"))]
+        meta_bits = [_tech_label(s), _lbl(s.get("tactic"))]
         if s.get("operator"):
             meta_bits.append(f"operator {s['operator']}")
         doc.add_paragraph(" · ".join(b for b in meta_bits if b)).italic = True
@@ -633,7 +639,7 @@ def to_pdf(ctx: dict) -> bytes:
         story.append(Paragraph(
             f"<b>{s.get('index', 0) + 1}. {esc(s.get('name') or s.get('technique_id'))} — "
             f"{esc(_lbl(s.get('outcome')))}</b>", h2))
-        meta_bits = [s.get("technique_id"), _lbl(s.get("tactic"))]
+        meta_bits = [_tech_label(s), _lbl(s.get("tactic"))]
         if s.get("operator"):
             meta_bits.append(f"operator {s['operator']}")
         story.append(Paragraph("<i>" + esc(" · ".join(b for b in meta_bits if b)) + "</i>", body))

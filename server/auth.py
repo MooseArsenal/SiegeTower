@@ -19,8 +19,8 @@ from . import db
 def _client_ip(request: Request) -> str:
     """Best-effort client IP. Trusts X-Forwarded-For only when explicitly told
     to (behind a known proxy), to avoid spoofing the rate-limit / audit key."""
-    import os
-    if os.environ.get("SIEGE_TRUST_PROXY") == "1":
+    from . import env
+    if env.get("SIEGETOWER_TRUST_PROXY") == "1":
         # The rightmost entry is the one appended by our own proxy; anything
         # to its left is supplied by the client and can be forged.
         xff = request.headers.get("x-forwarded-for")

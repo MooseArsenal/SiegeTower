@@ -17,6 +17,8 @@ Security posture (see server/security.py, server/db.py, server/auth.py):
 from __future__ import annotations
 
 import logging
+import sqlite3
+import threading
 import os
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
@@ -37,7 +39,8 @@ from . import evidence_store
 import dataclasses
 
 from siege_tower import (
-    BoxType, EngagementInput, Objective, build_plans, suggest_followups,
+    BoxType, EngagementInput, Objective, attack_index, attack_sync, build_plans,
+    suggest_followups,
 )
 from siege_tower.cvss import score_vector
 from siege_tower.playbook import DEFAULT_PLAYBOOK
@@ -66,7 +69,7 @@ def _finalize_finding(data: dict) -> dict:
                 data["cvss_version"] = scored["version"]
     return data
 
-from . import ai_assist, auth, db
+from . import ai_assist, auth, db, env
 from .bootstrap import build_bootstrap
 from .report import build_report, render_markdown
 from .security import (
@@ -80,9 +83,9 @@ from .security import (
 
 log = logging.getLogger("siege.app")
 
-_MAX_BODY_BYTES = int(os.environ.get("SIEGE_MAX_BODY_BYTES", str(1_048_576)))
-_BEHIND_TLS = os.environ.get("SIEGE_BEHIND_TLS") == "1" or bool(
-    os.environ.get("SIEGE_TLS_CERT")
+_MAX_BODY_BYTES = int(env.get("SIEGETOWER_MAX_BODY_BYTES", str(1_048_576)))
+_BEHIND_TLS = env.get("SIEGETOWER_BEHIND_TLS") == "1" or bool(
+    env.get("SIEGETOWER_TLS_CERT")
 )
 
 _login_limiter = RateLimiter(limit=10, window_seconds=300)      # 10 / 5 min / ip+user
@@ -92,11 +95,44 @@ _DUMMY_HASH = hash_password("timing-equaliser-" + os.urandom(16).hex())
 _RESOLVED_WORKED = {"succeeded", "fell_back", "failed", "blocked"}
 
 
+def _attack_cache_path() -> Path:
+    """The ATT&CK index cache lives next to the database."""
+    override = env.get("SIEGETOWER_ATTACK_CACHE")
+    if override:
+        return Path(override)
+    return Path(db._DB_PATH).resolve().parent / "attack_index.cache.json"
+
+
+def _sync_attack_index(path: Path) -> str:
+    """Refresh the ATT&CK index cache, then drop the cached bootstrap payload so
+    technique names and the ATT&CK version follow the new index."""
+    status = attack_sync.refresh_cache(path)
+    if status == "updated":
+        _bootstrap.cache_clear()
+        _pb_map.cache_clear()
+    return status
+
+
+def _start_attack_sync() -> threading.Thread | None:
+    """Point the engine at the disk cache and refresh it in a daemon thread when
+    it is older than 24 h. Start-up never waits on the network, and nothing is
+    fetched when SIEGETOWER_ATTACK_OFFLINE is set."""
+    path = _attack_cache_path()
+    attack_index.configure(path)
+    if attack_index.is_offline():
+        return None
+    t = threading.Thread(target=_sync_attack_index, args=(path,),
+                         name="attack-sync", daemon=True)
+    t.start()
+    return t
+
+
 @asynccontextmanager
 async def _lifespan(app: "FastAPI"):
     db.init_db()
     db.purge_expired_sessions()
     _ensure_bootstrap_admin()
+    _start_attack_sync()
     _bootstrap()  # warm the cache
     yield
 
@@ -141,13 +177,13 @@ def _pb_map() -> dict:
 
 def _ensure_bootstrap_admin() -> None:
     """On an empty install, create the first org + admin so the app is usable
-    but never open. Password comes from SIEGE_ADMIN_PASSWORD, or is generated
+    but never open. Password comes from SIEGETOWER_ADMIN_PASSWORD, or is generated
     and printed once."""
     if db.count_users() > 0:
         return
-    org = db.create_org(os.environ.get("SIEGE_ORG_NAME", "Default"))
-    username = os.environ.get("SIEGE_ADMIN_USERNAME", "admin")
-    password = os.environ.get("SIEGE_ADMIN_PASSWORD")
+    org = db.create_org(env.get("SIEGETOWER_ORG_NAME", "Default"))
+    username = env.get("SIEGETOWER_ADMIN_USERNAME", "admin")
+    password = env.get("SIEGETOWER_ADMIN_PASSWORD")
     generated = False
     if not password:
         import secrets
@@ -159,7 +195,7 @@ def _ensure_bootstrap_admin() -> None:
         print(
             f"\n{banner}\nSIEGE TOWER — first-run admin created\n"
             f"  username: {username}\n  password: {password}\n"
-            f"  (set SIEGE_ADMIN_PASSWORD to choose your own; change it after login)\n"
+            f"  (set SIEGETOWER_ADMIN_PASSWORD to choose your own; change it after login)\n"
             f"{banner}",
             flush=True,
         )
@@ -411,7 +447,7 @@ def health():
     return {"status": "ok", "service": "siege-tower"}
 
 
-_ALLOW_SIGNUP = os.environ.get("SIEGE_ALLOW_SIGNUP") == "1"
+_ALLOW_SIGNUP = env.get("SIEGETOWER_ALLOW_SIGNUP") == "1"
 
 
 class SignupIn(BaseModel):
@@ -429,25 +465,47 @@ def auth_config():
             "sso_enabled": sso.enabled(), "sso_label": sso.LABEL}
 
 
-@app.post("/api/auth/signup", status_code=201)
+# The one answer sign-up gives, whether or not the username was free. It never
+# carries a session: the caller signs in next, which only works for the account
+# holder. Saying "taken" (or handing back a token only for a new name) would let
+# anyone test which usernames exist.
+_SIGNUP_ACCEPTED = {
+    "status": "accepted",
+    "detail": "If that username was available, the account has been created. "
+              "Sign in to continue.",
+}
+
+
+@app.post("/api/auth/signup", status_code=202)
 def signup(body: SignupIn, request: Request):
     if not _ALLOW_SIGNUP:
         raise HTTPException(status_code=403, detail="Self-service signup is disabled")
     ip = auth._client_ip(request)
     if not _login_limiter.check(f"signup:{ip}"):
         raise HTTPException(status_code=429, detail="Too many attempts; try again later")
-    if db.get_user_by_username(body.username):
-        raise HTTPException(status_code=409, detail="Username already exists")
-    org = db.create_org(body.org_name)
+    existing = db.get_user_by_username(body.username)
+    if existing:
+        # Do the same slow password hash a real sign-up does (and fail the same
+        # way on a password the policy rejects), so neither the response nor
+        # its timing says the name is taken.
+        try:
+            hash_password(body.password)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        db.audit("signup_username_taken", org_id=existing["org_id"],
+                 target_id=existing["id"], ip=ip)
+        return _SIGNUP_ACCEPTED
     try:
+        org = db.create_org(body.org_name)
         user = db.create_user(org["id"], body.username, body.password,
                               role="admin", email=body.email)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
-    token = db.create_session(user["id"])
-    db.mark_login(user["id"])
+    except sqlite3.IntegrityError:
+        # Lost a race for the same username: answer exactly as for "taken".
+        return _SIGNUP_ACCEPTED
     db.audit("signup", actor_id=user["id"], org_id=org["id"], ip=ip)
-    return {"token": token, "user": _public_user(user)}
+    return _SIGNUP_ACCEPTED
 
 
 @app.post("/api/auth/login")

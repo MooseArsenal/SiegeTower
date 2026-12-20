@@ -19,11 +19,11 @@ ADMIN_PW = "test-admin-pw-123"
 @pytest.fixture()
 def env(tmp_path, monkeypatch):
     dbfile = tmp_path / "sec.db"
-    monkeypatch.setenv("SIEGE_DB", str(dbfile))
-    monkeypatch.setenv("SIEGE_ADMIN_PASSWORD", ADMIN_PW)
-    monkeypatch.setenv("SIEGE_ADMIN_USERNAME", "admin")
+    monkeypatch.setenv("SIEGETOWER_DB", str(dbfile))
+    monkeypatch.setenv("SIEGETOWER_ADMIN_PASSWORD", ADMIN_PW)
+    monkeypatch.setenv("SIEGETOWER_ADMIN_USERNAME", "admin")
     from server.security import generate_key
-    monkeypatch.setenv("SIEGE_ENCRYPTION_KEY", generate_key())
+    monkeypatch.setenv("SIEGETOWER_ENCRYPTION_KEY", generate_key())
     import server.security as sec
     importlib.reload(sec)
     import server.db as db
@@ -172,6 +172,11 @@ def test_security_headers_present(client):
     r = client.get("/api/health")
     assert "default-src 'self'" in r.headers["content-security-policy"]
     assert "script-src 'self'" in r.headers["content-security-policy"]
+    # Fonts are bundled: the policy names no third-party origin at all.
+    csp = r.headers["content-security-policy"]
+    assert "font-src 'self'" in csp
+    assert "http" not in csp and "googleapis" not in csp and "gstatic" not in csp
+    assert "'unsafe-inline'" not in csp.split("script-src")[1].split(";")[0]
     assert r.headers["x-content-type-options"] == "nosniff"
     assert r.headers["x-frame-options"] == "DENY"
     assert r.headers["referrer-policy"] == "no-referrer"

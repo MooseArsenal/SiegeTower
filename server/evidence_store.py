@@ -16,15 +16,16 @@ import hashlib
 import os
 from pathlib import Path
 
+from . import env
 from . import db  # reference db._ENC dynamically (survives test reloads)
 
 _DEFAULT_DIR = str(Path(__file__).resolve().parent.parent / "evidence_store")
 
-MAX_EVIDENCE_BYTES = int(os.environ.get("SIEGE_MAX_EVIDENCE_BYTES", str(25 * 1024 * 1024)))
+MAX_EVIDENCE_BYTES = int(env.get("SIEGETOWER_MAX_EVIDENCE_BYTES", str(25 * 1024 * 1024)))
 
 
 def _base_dir() -> str:
-    return os.environ.get("SIEGE_EVIDENCE_DIR", _DEFAULT_DIR)
+    return env.get("SIEGETOWER_EVIDENCE_DIR", _DEFAULT_DIR)
 
 
 def sha256_hex(data: bytes) -> str:

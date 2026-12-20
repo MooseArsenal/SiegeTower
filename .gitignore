@@ -9,6 +9,9 @@ venv/
 env/
 # Local engagement database (never commit engagement data)
 siege.db
+# ATT&CK index cache written by the server after a sync (the bundled snapshot is
+# siege_tower/data/attack_index.json)
+attack_index.cache.json
 *.sqlite
 *.sqlite3
 .DS_Store

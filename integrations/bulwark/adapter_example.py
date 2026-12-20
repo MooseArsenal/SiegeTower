@@ -1,7 +1,11 @@
 """
-Siege Tower adapter.
+Siege Tower adapter — EXAMPLE.
 
-The bridge between Bulwark and the standalone Siege Tower engine. Siege Tower
+An illustration of a host-side adapter, not Bulwark's shipped code and not
+runnable in this repository (it imports a host application's ``app.*``
+modules). See README.md in this directory.
+
+The bridge between a host such as Bulwark and the standalone Siege Tower engine. Siege Tower
 lives in its own dependency-free package (`siege_tower`, the repo's
 `siege-tower/` project); this module imports it and maps between Bulwark's
 `Engagement` model and the engine's `EngagementInput` / `PlanResult`.

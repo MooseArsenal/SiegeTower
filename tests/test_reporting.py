@@ -12,12 +12,12 @@ ADMIN_PW = "test-admin-pw-123"
 
 @pytest.fixture()
 def client(tmp_path, monkeypatch):
-    monkeypatch.setenv("SIEGE_DB", str(tmp_path / "rep.db"))
-    monkeypatch.setenv("SIEGE_EVIDENCE_DIR", str(tmp_path / "evstore"))
-    monkeypatch.setenv("SIEGE_ADMIN_PASSWORD", ADMIN_PW)
-    monkeypatch.setenv("SIEGE_ADMIN_USERNAME", "admin")
+    monkeypatch.setenv("SIEGETOWER_DB", str(tmp_path / "rep.db"))
+    monkeypatch.setenv("SIEGETOWER_EVIDENCE_DIR", str(tmp_path / "evstore"))
+    monkeypatch.setenv("SIEGETOWER_ADMIN_PASSWORD", ADMIN_PW)
+    monkeypatch.setenv("SIEGETOWER_ADMIN_USERNAME", "admin")
     from server.security import generate_key
-    monkeypatch.setenv("SIEGE_ENCRYPTION_KEY", generate_key())
+    monkeypatch.setenv("SIEGETOWER_ENCRYPTION_KEY", generate_key())
     import server.security as sec; importlib.reload(sec)
     import server.db as db; importlib.reload(db)
     import server.evidence_store as es; importlib.reload(es)

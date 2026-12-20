@@ -10,7 +10,8 @@ const joinList = a => (a && a.length) ? a.map(esc).join(', ') : '—';
 const TACTIC_COLOR = {
   'reconnaissance': '#6B7F8C', 'resource-development': '#6B5B41', 'initial-access': '#9C3B2E',
   'execution': '#A9822C', 'persistence': '#7A6A9C', 'privilege-escalation': '#B06A2E',
-  'defense-evasion': '#7C6A55', 'credential-access': '#4E7C6B', 'discovery': '#3C5A6B',
+  'defense-evasion': '#7C6A55', 'stealth': '#7C6A55', 'defense-impairment': '#6A5A7C',
+  'credential-access': '#4E7C6B', 'discovery': '#3C5A6B',
   'lateral-movement': '#8A6D3B', 'collection': '#5E6B2C', 'command-and-control': '#6B5B41',
   'exfiltration': '#97362A', 'impact': '#5A3A3A',
 };
@@ -21,7 +22,8 @@ const OC = {
 };
 const SEV_ORDER = { critical: 0, high: 1, medium: 2, low: 3, informational: 4 };
 const TACTIC_ORDER = ['reconnaissance', 'resource-development', 'initial-access', 'execution',
-  'persistence', 'privilege-escalation', 'defense-evasion', 'credential-access', 'discovery',
+  'persistence', 'privilege-escalation', 'stealth', 'defense-evasion', 'defense-impairment',
+  'credential-access', 'discovery',
   'lateral-movement', 'collection', 'command-and-control', 'exfiltration', 'impact'];
 function ocClass(oc) {
   if (oc === 'succeeded' || oc === 'fell_back') return 'hc-worked';
