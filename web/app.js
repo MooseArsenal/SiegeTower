@@ -53,6 +53,14 @@ const state = {
 };
 let _uid = 1; const uid = () => 's' + (_uid++);
 const PB = {}; (SIEGE.playbook||[]).forEach(p => PB[p.technique_id] = p);
+// A plan may hold a technique the playbook has no entry for (the API accepts any
+// ATT&CK id). Render a neutral stand-in rather than failing to open the engagement.
+// The id is escaped here because the templates below interpolate play fields as HTML.
+function playOf(tid){
+  return PB[tid] || { technique_id: esc(tid), name: 'Technique not in the playbook', missing: true,
+    summary: 'The playbook has no entry for this technique, so there are no steps, tools or estimates to show. The step stays in the plan; remove it or replace it with a play from the board.',
+    tactic: '', est_minutes: 0, objective: '—', prerequisite_note: '—', success_indicator: '—', detection: '—', steps: [], recommended_tools: [], fallback_technique_ids: [], provides: [], requires: [] };
+}
 
 /* Per-step documentation records. logs[uid] = {outcome, operator, notes, evidence[], targets[], startedAt, completedAt} */
 const RESOLVED = new Set(['succeeded','fell_back','failed','blocked','skipped']);
@@ -249,7 +257,7 @@ function renderBoard(){
   if(window.stLoop) window.stLoop.afterBoard();
 }
 function slotEl(slot,i){
-  const p=PB[slot.tid]; const open=state.open.has(slot.uid);
+  const p=playOf(slot.tid); const open=state.open.has(slot.uid);
   const node=el('div','slot'+(open?' open':'')); node.dataset.uid=slot.uid;
   const col=TACTIC_COLOR[p.tactic]||'#8A6D3B';
   const tools=(p.recommended_tools||[]).map(t=>`<span class="toolchip">${t}</span>`).join('')||'—';
@@ -336,7 +344,7 @@ function updateExecProgress(){
 function renderExecRail(){
   const rail=$('#execRail'); rail.innerHTML='';
   state.plan.forEach((s,i)=>{
-    const p=PB[s.tid], oc=outcomeOf(s.uid), res=RESOLVED.has(oc);
+    const p=playOf(s.tid), oc=outcomeOf(s.uid), res=RESOLVED.has(oc);
     const r=el('div','ex-step'+(i===state.execIndex?' cur':'')+(res?' resolved':'')+(BAD.has(oc)?' bad':''));
     r.innerHTML=`<span class="stripe2" style="background:${TACTIC_COLOR[p.tactic]||'#8A6D3B'}"></span>
       <span class="exd tnum">${res?(BAD.has(oc)?'✕':'✓'):(i+1)}</span>
@@ -349,7 +357,7 @@ function renderExecRail(){
 function renderExecPanel(){
   const panel=$('#execPanel'), n=state.plan.length;
   if(!n){ panel.innerHTML='<div class="ex-body"><p style="color:var(--ink-faint)">No steps in the plan. Go back to the builder and add pieces.</p></div>'; return; }
-  const slot=state.plan[state.execIndex], p=PB[slot.tid], l=ensureLog(slot.uid), col=TACTIC_COLOR[p.tactic]||'#8A6D3B';
+  const slot=state.plan[state.execIndex], p=playOf(slot.tid), l=ensureLog(slot.uid), col=TACTIC_COLOR[p.tactic]||'#8A6D3B';
   const tools=(p.recommended_tools||[]).map(t=>`<span class="toolchip">${t}</span>`).join('')||'—';
   const acts=(p.steps||[]).map((a,ix)=>`<li><span class="an tnum">${ix+1}</span><div><div class="at">${a.action}</div><div class="ax">→ ${a.expected_result}</div></div></li>`).join('');
   const fbs=(p.fallback_technique_ids||[]).map(f=>`<span class="fb">${f}</span>`).join('')||'—';
@@ -547,14 +555,14 @@ function heatmapHTML(cells){
   // cells: [{technique_id, tactic, name, outcome}]
   if(!cells.length) return '<div class="roadmap-empty">No techniques to map yet.</div>';
   const byTactic={};
-  cells.forEach(c=>{ (byTactic[c.tactic]=byTactic[c.tactic]||[]).push(c); });
+  cells.forEach(c=>{ const k=c.tactic||'_none'; (byTactic[k]=byTactic[k]||[]).push(c); });
   const order=TACTIC_ORDER.filter(t=>byTactic[t]);
   Object.keys(byTactic).forEach(t=>{ if(!order.includes(t)) order.push(t); });
   const cols=order.map(t=>{
     const col=TACTIC_COLOR[t]||'#8A6D3B';
     const chips=byTactic[t].map(c=>`<div class="heat-cell ${ocClass(c.outcome)}" title="${esc(c.name||c.technique_id)} — ${esc((c.outcome||'planned').replace(/_/g,' '))}">
         <span class="hc-tid">${esc(c.technique_id)}</span></div>`).join('');
-    return `<div class="heat-col"><div class="heat-th" style="border-bottom-color:${col}">${esc(TACTIC_LABEL[t]||t)} <span>${byTactic[t].length}</span></div>${chips}</div>`;
+    return `<div class="heat-col"><div class="heat-th" style="border-bottom-color:${col}">${esc(t==='_none'?'Not in the playbook':(TACTIC_LABEL[t]||t))} <span>${byTactic[t].length}</span></div>${chips}</div>`;
   }).join('');
   return `<div class="heat-wrap"><div class="heat">${cols}</div></div>`;
 }
@@ -611,7 +619,7 @@ function roadmapSVG(){
 function openReport(){
   const worked=state.plan.filter(s=>{const o=outcomeOf(s.uid); return o&&o!=='skipped';}).length;
   const pct=state.plan.length?Math.round(100*worked/state.plan.length):0;
-  const rows=state.plan.map((s,i)=>{const p=PB[s.tid]; const l=state.logs[s.uid]||{}; const oc=l.outcome||'not_started';
+  const rows=state.plan.map((s,i)=>{const p=playOf(s.tid); const l=state.logs[s.uid]||{}; const oc=l.outcome||'not_started';
     const extra=[l.operator?('op: '+esc(l.operator)):'', (l.evidence&&l.evidence.length)?(l.evidence.length+' evidence ref'+(l.evidence.length>1?'s':'')):''].filter(Boolean).join(' · ');
     return `<div class="logrow"><span class="ocdot ${oc}"></span><div style="flex:1"><div class="lt">${i+1}. ${p.name}</div>
       <div class="lx">${p.technique_id} · ${TACTIC_LABEL[p.tactic]||p.tactic}${extra?' · '+extra:''}</div>

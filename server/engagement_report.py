@@ -588,7 +588,7 @@ def to_pdf(ctx: dict) -> bytes:
             rows.append([esc(_when(t["at"])), what, esc(t["target"]), result(t["outcome"]),
                          esc(t["operator"]), detail or "—"])
         story.append(table(["When", "Step", "Target", "Outcome", "Operator", "Notes and evidence"],
-                           rows, [0.95, 1.4, 1.0, 0.7, 0.75, 1.9]))
+                           rows, [0.95, 1.3, 1.25, 0.85, 0.7, 1.65]))
         extra = []
         if ctx["timeline_total"] > len(ctx["timeline"]):
             extra.append(f"Showing the first {len(ctx['timeline'])} of {ctx['timeline_total']} entries.")
@@ -616,7 +616,7 @@ def to_pdf(ctx: dict) -> bytes:
                 rows.append(row)
         story.append(table(["Tactic", "Technique", "Name", "Result", "Findings"]
                            + (["Detection"] if det else []),
-                           rows, [1.3, 0.8, 2.3, 0.85, 0.6] + ([0.95] if det else [])))
+                           rows, [1.25, 0.75, 2.2, 0.85, 0.7] + ([1.05] if det else [])))
     else:
         story.append(Paragraph("No techniques were planned or cited.", body))
 
