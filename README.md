@@ -165,6 +165,38 @@ These work with AI assist off; none of them sends anything anywhere.
   whenever it is shown, so changing the rules of engagement re-sorts existing
   findings.
 
+- **Exercise scenario (hand-off to Gauntlet)** — *Field report → Exercise
+  scenario…* turns the saved plan into a scenario file that Gauntlet imports
+  as it is (Scenarios → Import YAML, i.e. `POST /api/scenarios/import`): one
+  inject per plan step, in order, each linked to the next, with the ATT&CK
+  technique, the tactic as the act, and one objective per tactic.
+
+  The file is **scrubbed, always**. It is built from an allow-list, not by
+  deleting things: only ATT&CK technique ids and names, tactics, step order,
+  the generic playbook text that ships with Siege Tower, outcome values
+  (succeeded / attempted / stopped / planned), known objective, box-type and
+  restriction keys, and CWE ids can appear. Engagement and client names,
+  authorisation references, contacts, host names, domains, URLs, IP addresses
+  and ranges, usernames, operator identities, evidence references, finding
+  titles and descriptions, RoE notes and AI-drafted notes are never written.
+  Systems appear as neutral placeholders — `HOST-1`, `NET-1`, `DOMAIN-1`,
+  `ASSET-1`, and `ORG` for the client — and the same system gets the same
+  placeholder everywhere in one file. Times are offsets from the start of the
+  exercise (`T+01:30`, from the playbook's estimates), never dates. Findings
+  held back by the scope guard contribute nothing.
+
+  Free-text notes are left out. Ticking *Include operator notes* adds them
+  after a scrubber has replaced every value the engagement is known to hold
+  and a set of patterns (addresses, host names, URLs, e-mail addresses,
+  credentials, tokens, phone numbers). **Pattern scrubbing of free text cannot
+  be guaranteed** — a person's name or an unusual secret has no pattern — and
+  the dialog says so.
+
+  The dialog shows the exact file before anything is saved, and the download
+  is made from that same text. It is a file download only: Siege Tower sends
+  nothing to Gauntlet or anywhere else. The file name is always
+  `siegetower-scenario.yaml`.
+
 ## AI assist (optional, off by default)
 
 Siege Tower can ask Anthropic's Claude to draft four things for a consultant to
@@ -226,6 +258,7 @@ server/             # a thin FastAPI app wrapping the engine (SQLite persistence
   engagement_log.py #   the append-only engagement log
   engagement_report.py #  the engagement report (HTML + PDF)
   scope.py          #   scope guard: asset vs. rules of engagement (urllib.parse + ipaddress)
+  scenario_export.py #  scrubbed exercise scenario for Gauntlet (allow-list + YAML emitter)
 web/                # the planner UI (fetches from the server; no build step)
   loop.js, loop.css #   the engagement loop UI (text nodes only)
 integrations/bulwark/   # how to embed the engine in a larger platform
@@ -257,6 +290,7 @@ All endpoints are planning/documentation only — none execute anything or conta
 | `POST/GET` | `/api/evidence` (+`/{id}/download`) | upload / fetch evidence (hashed, encrypted) |
 | `GET`  | `/api/cvss?vector=...` | CVSS v3.1 score + severity |
 | `GET`  | `/api/engagements/{id}/engagement-report?format=html\|pdf\|json` | the engagement report: RoE, plan, log timeline, findings, ATT&CK summary, detection picture |
+| `POST` | `/api/engagements/{id}/scenario-export` | build the scrubbed Gauntlet scenario (`{"include_notes": false}`); returns the file text, its size and SHA-256 for preview and download (operator) |
 | `GET/PUT` `POST/DELETE` | `/api/branding` (+`/logo`) | org report branding: colours, company, footer, logo (admin) |
 | `GET`  | `/api/ai/status?engagement_id=` | is AI assist configured / on for this engagement; what each feature sends |
 | `PUT`  | `/api/ai/engagements/{id}` | per-engagement AI assist switch (operator, audited) |

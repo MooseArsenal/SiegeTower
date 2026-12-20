@@ -1202,6 +1202,47 @@ def append_engagement_log(eid: str, body: EngagementLogIn, request: Request,
     return next(en for en in db.list_log(eid, user["org_id"]) if en["id"] == lid)
 
 
+# ── Exercise scenario hand-off (see server/scenario_export.py) ───
+
+class ScenarioExportIn(BaseModel):
+    model_config = {"extra": "forbid"}
+    # Free-text operator notes are left out unless this is set; when it is,
+    # they are pattern-scrubbed, which cannot be guaranteed to catch everything.
+    include_notes: bool = False
+
+
+@app.post("/api/engagements/{eid}/scenario-export")
+def scenario_export_route(eid: str, body: ScenarioExportIn, request: Request,
+                          user: dict = Depends(auth.require_role("operator"))):
+    """Build the Gauntlet scenario for a plan, scrubbed of client and operator
+    detail, and return its exact text for preview and download. Nothing is
+    sent anywhere by the server; the caller saves the text as a file."""
+    from . import scenario_export
+    e = db.get_engagement(eid, user["org_id"])
+    if not e:
+        raise HTTPException(status_code=404, detail="Engagement not found")
+    identities = {}
+    if body.include_notes:
+        org = db.get_org(user["org_id"]) or {}
+        members = db.list_users(user["org_id"])
+        identities = {
+            "org_names": [org.get("name"), db.get_branding(user["org_id"]).get("company_name")],
+            "usernames": [u["username"] for u in members],
+            "emails": [u["email"] for u in members if u.get("email")],
+        }
+    try:
+        out = scenario_export.build(
+            e, db.list_log(eid, user["org_id"]), _usable_findings(eid, user["org_id"], e),
+            _PLAYS_BY_ID, include_notes=body.include_notes, identities=identities)
+    except scenario_export.ScenarioError as exc:
+        raise HTTPException(status_code=exc.status, detail=exc.detail)
+    db.audit("scenario_export", actor_id=user["id"], org_id=user["org_id"], target_id=eid,
+             ip=getattr(request.state, "client_ip", None),
+             detail=(f"format={out['format']} include_notes={int(body.include_notes)} "
+                     f"bytes={out['bytes']} sha256={out['sha256'][:16]}"))
+    return out
+
+
 # ── Shareable report links (client portal) ───────────────────────
 
 @app.post("/api/engagements/{eid}/shares", status_code=201)

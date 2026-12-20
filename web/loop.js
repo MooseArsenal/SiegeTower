@@ -394,6 +394,84 @@ function scopeBanner(f){
   ed.insertBefore(box, ed.firstChild);
 }
 
+/* ── 5. Exercise scenario hand-off (scrubbed, download only) ──── */
+const scn={data:null, notes:false};
+
+function scnOpen(){
+  scn.data=null; scn.notes=false;
+  $('#scnScrim').classList.add('open');
+  scnRender('Preparing the preview…');
+  scnFetch();
+}
+function scnClose(){ $('#scnScrim').classList.remove('open'); scn.data=null; }
+
+async function scnFetch(){
+  scn.data=null;
+  try{
+    if(!state.engagementId){ scnRender('Save the engagement first.'); return; }
+    const r=await api('/api/engagements/'+encodeURIComponent(state.engagementId)+'/scenario-export',
+      {method:'POST',body:JSON.stringify({include_notes:scn.notes})});
+    const d=await jsonOf(r);
+    if(!r.ok){ scnRender(detailOf(d, r.status===403?'Exporting a scenario needs the operator role.':'The scenario could not be built.')); return; }
+    scn.data=d; scnRender('');
+  }catch(e){ scnRender('Could not reach the server.'); }
+}
+
+function scnRender(message){
+  const body=$('#scnBody'); if(!body) return;
+  clear(body);
+  body.appendChild(h('p','scn-lead','Turns the saved plan into a scenario file that Gauntlet imports (Scenarios → Import YAML). '
+    +'The file is built from an allow-list: ATT&CK technique ids and names, tactics, step order, the generic playbook text '
+    +'that ships with Siege Tower, outcome values and CWE ids. Systems appear as neutral placeholders such as HOST-1 and NET-1; '
+    +'times are step offsets, not dates.'));
+  body.appendChild(h('p','scn-lead','Siege Tower sends nothing over the network. The preview below is the exact file; '
+    +'it leaves this machine only if you download it and pass it on.'));
+
+  const opt=h('label','scn-opt');
+  const box=h('input'); box.type='checkbox'; box.id='scnNotes'; box.checked=scn.notes;
+  box.onchange=()=>{ scn.notes=box.checked; scnRender('Preparing the preview…'); scnFetch(); };
+  opt.appendChild(box);
+  opt.appendChild(h('span',null,'Include operator notes (free text, pattern-scrubbed)'));
+  body.appendChild(opt);
+  body.appendChild(h('p','scn-warn'+(scn.notes?' on':''),
+    'Free-text notes are left out by default. If you include them, known values from this engagement and common patterns '
+    +'(addresses, host names, URLs, e-mail addresses, credentials, tokens, phone numbers) are replaced — but pattern scrubbing '
+    +'of free text cannot be guaranteed. A person\'s name or an unusual secret has no pattern. Read every line of the preview first.'));
+
+  if(message){ body.appendChild(h('p','scn-msg',message)); }
+  const d=scn.data;
+  if(!d) return;
+
+  const out=d.left_out||[];
+  if(out.length){
+    const det=h('details','scn-left');
+    det.appendChild(h('summary',null,'Always left out ('+out.length+')'));
+    const ul=h('ul'); out.forEach(x=>ul.appendChild(h('li',null,x))); det.appendChild(ul);
+    body.appendChild(det);
+  }
+  const sm=d.summary||{}, ph=sm.placeholders||{};
+  const phText=Object.keys(ph).map(k=>ph[k]+' × '+k).join(', ')||'none';
+  body.appendChild(h('div','scn-stats', (sm.injects||0)+' inject(s) · '+(sm.techniques||0)+' technique(s) · placeholders: '+phText
+    +' · '+d.bytes+' bytes · sha256 '+d.sha256));
+  body.appendChild(h('div','scn-pre-h','Preview — exactly what will be downloaded ('+d.filename+')'));
+  const pre=h('pre','scn-pre',d.content); pre.id='scnPreview'; pre.tabIndex=0;
+  body.appendChild(pre);
+  const bar=h('div','scn-bar');
+  const dl=h('button','btn btn-primary','Download '+d.filename); dl.type='button'; dl.id='scnDownload';
+  // The file is made from the previewed text itself — not fetched again.
+  dl.onclick=()=>saveBlob(new Blob([d.content],{type:'application/x-yaml;charset=utf-8'}), d.filename);
+  bar.appendChild(dl);
+  bar.appendChild(h('span','fe-note', d.free_text_included ? 'Includes pattern-scrubbed notes — check the preview.' : 'No free text included.'));
+  body.appendChild(bar);
+}
+
+(function scnInit(){
+  const b=$('#scnBtn'); if(!b) return;
+  b.onclick=scnOpen;
+  $('#scnClose').onclick=scnClose;
+  $('#scnScrim').onclick=e=>{ if(e.target===$('#scnScrim')) scnClose(); };
+})();
+
 /* ── Hooks called from app.js ─────────────────────────────────── */
 window.stLoop={
   afterImport(d,note){ scopeAfterImport(d,note); },
