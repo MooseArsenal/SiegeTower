@@ -1,0 +1,97 @@
+/* Siege Tower — styles for the engagement loop (web/loop.js). Uses the theme
+   tokens from index.html only, so light and dark both follow the app theme. */
+
+/* ── Detection coverage ───────────────────────────────────────── */
+.cov-panel{background:var(--surface); border:1px solid var(--line-strong); border-radius:var(--radius);
+  padding:12px 16px; margin-bottom:14px; box-shadow:var(--shadow)}
+.cov-head{display:flex; align-items:center; gap:10px; flex-wrap:wrap}
+.cov-title{font-family:var(--display); font-weight:600; font-size:15px; color:var(--ink)}
+.cov-head .spacer{margin-left:auto}
+.cov-counts{display:flex; gap:6px; flex-wrap:wrap}
+.cov-count, .cov-badge{font-family:var(--mono); font-size:10.5px; letter-spacing:.04em; padding:2px 8px;
+  border-radius:5px; border:1px solid var(--line-strong); color:var(--ink-soft); background:var(--surface-2);
+  white-space:nowrap}
+.cov-count b{font-weight:600; color:var(--ink)}
+.cov-detected{border-color:var(--good); color:var(--good); background:color-mix(in srgb, var(--good) 12%, var(--surface))}
+.cov-partial{border-color:var(--warn); color:var(--warn); background:color-mix(in srgb, var(--warn) 12%, var(--surface))}
+.cov-missed{border-color:var(--crit); color:var(--crit); background:color-mix(in srgb, var(--crit) 12%, var(--surface))}
+.cov-none{border-style:dashed; color:var(--ink-faint)}
+.cov-filter{font-family:var(--mono); font-size:11px; color:var(--ink-faint); display:flex; align-items:center; gap:6px}
+.cov-filter select, .log-form select{font-family:var(--sans); font-size:13px; padding:5px 8px; border-radius:7px;
+  border:1px solid var(--line-strong); background:var(--field); color:var(--ink)}
+.cov-note{font-size:12.5px; color:var(--ink-soft); margin-top:9px; line-height:1.5}
+.cov-how{font-weight:600; color:var(--ink)}
+.cov-meta{font-family:var(--mono); font-size:11px; color:var(--ink-faint); margin-top:4px}
+.cov-blind{margin-top:10px; border-top:1px solid var(--line); padding-top:10px; max-height:260px; overflow:auto}
+.cov-blind-h{font-size:12.5px; color:var(--ink-soft); margin-bottom:6px}
+.cov-blind-row{display:flex; align-items:center; gap:10px; padding:5px 0; border-bottom:1px solid var(--line); font-size:13px}
+.cov-blind-row:last-child{border-bottom:0}
+.cov-blind-row .tid{font-family:var(--mono); font-size:11.5px; color:var(--accent-deep); min-width:78px}
+.cov-blind-name{flex:1; color:var(--ink)}
+.cov-blind-state{font-family:var(--mono); font-size:10.5px; color:var(--ink-faint)}
+.cov-panel .dl-btn[aria-pressed="true"]{background:var(--accent-weak); border-color:var(--accent)}
+.slot.cov-hidden{display:none}
+
+/* ── Engagement log ───────────────────────────────────────────── */
+.log-box{margin-top:16px}
+.log-help{font-size:12.5px; color:var(--ink-faint); margin:-6px 0 12px; line-height:1.5}
+.log-list{border:1px solid var(--line); border-radius:var(--radius-sm); background:var(--field); margin-bottom:14px;
+  max-height:300px; overflow:auto}
+.log-empty{padding:12px; font-size:13px; color:var(--ink-faint)}
+.log-entry{padding:10px 12px; border-bottom:1px solid var(--line)}
+.log-entry:last-child{border-bottom:0}
+.log-entry-head{display:flex; gap:10px; align-items:center; flex-wrap:wrap; font-family:var(--mono); font-size:11.5px; color:var(--ink-soft)}
+.log-when{color:var(--ink)}
+.log-oc{padding:1px 7px; border-radius:5px; border:1px solid var(--line-strong)}
+.log-oc-succeeded{border-color:var(--good); color:var(--good)}
+.log-oc-attempted{border-color:var(--warn); color:var(--warn)}
+.log-oc-stopped{border-color:var(--crit); color:var(--crit)}
+.log-notes{font-size:13.5px; color:var(--ink); margin-top:6px; white-space:pre-wrap; overflow-wrap:anywhere}
+.log-ev{font-family:var(--mono); font-size:11px; color:var(--ink-soft); margin-top:5px; overflow-wrap:anywhere}
+.log-flag{font-size:11.5px; color:var(--ink-faint); margin-top:4px; font-style:italic}
+.log-entry.superseded .log-notes, .log-entry.superseded .log-when, .log-entry.superseded .log-target{text-decoration:line-through; color:var(--ink-faint)}
+.log-entry.superseded{opacity:.75}
+.log-row{display:grid; grid-template-columns:1fr 2fr; gap:12px}
+.log-form select{width:100%; padding:9px 10px}
+.log-bar{display:flex; align-items:center; gap:12px}
+@media (max-width:720px){ .log-row{grid-template-columns:1fr} }
+
+/* ── Scope guard ──────────────────────────────────────────────── */
+.scope-chip{font-family:var(--mono); font-size:10px; letter-spacing:.03em; padding:1px 7px; border-radius:5px;
+  border:1px solid var(--line-strong); color:var(--ink-soft); background:var(--surface-2); white-space:nowrap}
+.scope-chip.scope-in{border-color:var(--good); color:var(--good)}
+.scope-chip.scope-out{border-color:var(--crit); color:var(--crit); background:color-mix(in srgb, var(--crit) 10%, var(--surface))}
+.scope-chip.scope-unknown{border-style:dashed}
+.scope-banner{border:1px solid var(--line-strong); border-left:4px solid var(--line-strong); border-radius:var(--radius-sm);
+  background:var(--surface-2); padding:10px 14px; margin-bottom:14px; font-size:13px; color:var(--ink-soft)}
+.scope-banner.scope-out{border-left-color:var(--crit)}
+.scope-banner.scope-in{border-left-color:var(--good)}
+.scope-banner.scope-unknown{border-left-color:var(--warn)}
+.scope-banner-h{display:flex; gap:10px; align-items:center; flex-wrap:wrap; color:var(--ink)}
+.scope-asset{display:flex; gap:10px; flex-wrap:wrap; margin-top:6px; font-size:12.5px}
+.scope-asset-name{font-family:var(--mono); font-size:11.5px; color:var(--ink); overflow-wrap:anywhere}
+.scope-asset-why{color:var(--ink-faint)}
+.scope-decision{margin-top:8px; font-size:12px; color:var(--ink-soft); font-style:italic; overflow-wrap:anywhere}
+.scope-form{display:flex; gap:10px; align-items:center; flex-wrap:wrap; margin-top:10px}
+.scope-form input{flex:1; min-width:240px; font-family:var(--sans); font-size:13px; padding:8px 10px;
+  border:1px solid var(--line-strong); border-radius:7px; background:var(--field); color:var(--ink)}
+.scope-form .btn{font-size:13px; padding:7px 14px}
+
+/* ── Exercise scenario hand-off ───────────────────────────────── */
+.scn-body{padding:18px 22px}
+.scn-lead{font-size:13.5px; color:var(--ink-soft); margin:0 0 8px; line-height:1.55}
+.scn-opt{display:flex; align-items:center; gap:9px; font-size:14px; color:var(--ink); margin:14px 0 6px; cursor:pointer}
+.scn-warn{font-size:12.5px; line-height:1.5; color:var(--ink-soft); border-left:4px solid var(--line-strong);
+  background:var(--surface-2); padding:8px 12px; margin:0 0 12px; border-radius:0 var(--radius-sm) var(--radius-sm) 0}
+.scn-warn.on{border-left-color:var(--crit); color:var(--ink)}
+.scn-msg{font-size:13.5px; color:var(--accent-deep)}
+.scn-left{font-size:12.5px; color:var(--ink-soft); margin-bottom:10px}
+.scn-left summary{cursor:pointer; color:var(--ink)}
+.scn-left ul{margin:6px 0 0 18px; padding:0}
+.scn-stats{font-family:var(--mono); font-size:11px; color:var(--ink-faint); overflow-wrap:anywhere; margin-bottom:10px}
+.scn-pre-h{font-family:var(--mono); font-size:10.5px; letter-spacing:.07em; text-transform:uppercase; color:var(--ink-faint); margin-bottom:6px}
+.scn-pre{font-family:var(--mono); font-size:12px; line-height:1.5; background:var(--field); color:var(--ink);
+  border:1px solid var(--line-strong); border-radius:var(--radius-sm); padding:12px 14px; max-height:44vh; overflow:auto;
+  white-space:pre-wrap; overflow-wrap:anywhere; margin:0 0 14px}
+.scn-bar{display:flex; align-items:center; gap:12px; flex-wrap:wrap}
+.find-item .fi-meta{flex-wrap:wrap; row-gap:4px}

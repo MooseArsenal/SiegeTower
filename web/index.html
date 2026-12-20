@@ -1,6 +1,7 @@
 <title>Siege Tower Planner</title>
 <link rel="icon" type="image/svg+xml" href="/favicon.svg">
 <link rel="stylesheet" href="/fonts.css">
+<link rel="stylesheet" href="/loop.css">
 <script src="/theme.js"></script>
 <style>
 /* Hidden attribute must always win, even over display:flex containers. */
@@ -1052,6 +1053,27 @@ table.team select{padding:5px 7px;border:1px solid var(--line-strong);border-rad
               <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M20 6L9 17l-5-5"/></svg>
             </button>
           </div>
+          <div class="cov-panel" id="covPanel" aria-label="Detection coverage">
+            <div class="cov-head">
+              <span class="cov-title">Detection coverage</span>
+              <span class="cov-counts" id="covCounts"></span>
+              <span class="spacer"></span>
+              <label class="cov-filter">Show
+                <select id="covFilter" aria-label="Filter plan steps by detection coverage">
+                  <option value="all">all steps</option>
+                  <option value="detected">likely detected</option>
+                  <option value="partial">partly detected</option>
+                  <option value="missed">blind spots</option>
+                  <option value="none">no data</option>
+                </select></label>
+              <input type="file" id="covFile" accept=".json,application/json" hidden>
+              <button type="button" class="dl-btn" id="covBlindBtn" aria-pressed="false" disabled title="List the techniques the coverage layer marks as missed">Blind spots</button>
+              <button type="button" class="dl-btn" id="covImportBtn" title="Import an ATT&amp;CK Navigator layer describing detection coverage">Import coverage layer</button>
+              <button type="button" class="dl-btn" id="covClearBtn" hidden>Remove</button>
+            </div>
+            <div class="cov-note" id="covNote"></div>
+            <div class="cov-blind" id="covBlind" hidden></div>
+          </div>
           <div class="board" id="board"></div>
         </div>
       </div>
@@ -1115,6 +1137,9 @@ table.team select{padding:5px 7px;border:1px solid var(--line-strong);border-rad
         <button type="button" class="dl-btn" data-fmt="docx">DOCX</button>
         <button type="button" class="dl-btn" data-fmt="pdf">PDF</button>
         <button type="button" class="dl-btn" data-fmt="navigator">ATT&amp;CK layer</button>
+        <button type="button" class="dl-btn" data-engrep="html" title="Client-ready report: rules of engagement, plan, timeline from the engagement log, findings, ATT&amp;CK summary and detection picture">Engagement report · HTML</button>
+        <button type="button" class="dl-btn" data-engrep="pdf" title="The same engagement report as a PDF">Engagement report · PDF</button>
+        <button type="button" class="dl-btn" id="scnBtn" title="Export this plan as a Gauntlet exercise scenario with client details scrubbed">Exercise scenario…</button>
         <button type="button" class="dl-btn" id="shareBtn">Share link…</button>
         <span class="rep-dl-note" id="repDlNote"></span>
       </div>
@@ -1164,6 +1189,17 @@ table.team select{padding:5px 7px;border:1px solid var(--line-strong);border-rad
   </div>
 </div>
 
+<div class="scrim" id="scnScrim">
+  <div class="modal modal-wide" role="dialog" aria-modal="true" aria-labelledby="scnHeading">
+    <div class="modal-head">
+      <h2 id="scnHeading">Exercise scenario for Gauntlet</h2>
+      <button class="x" id="scnClose" aria-label="Close">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+    </div>
+    <div class="scn-body" id="scnBody"></div>
+  </div>
+</div>
+
 <div class="scrim" id="teamScrim">
   <div class="modal modal-wide" role="dialog" aria-modal="true" aria-labelledby="teamHeading">
     <div class="modal-head">
@@ -1201,3 +1237,4 @@ table.team select{padding:5px 7px;border:1px solid var(--line-strong);border-rad
 </div>
 
 <script src="/app.js" defer></script>
+<script src="/loop.js" defer></script>

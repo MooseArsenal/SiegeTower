@@ -1007,13 +1007,40 @@ def _public_projection(rep: dict) -> dict:
     return out
 
 
+from . import scope as _scope
+
+
+def _usable_findings(eid: str, org_id: str, engagement: dict) -> list[dict]:
+    """The engagement's findings that may feed plans and exports: everything
+    except findings on out-of-scope assets nobody has decided to include."""
+    return _scope.partition(db.list_findings(org_id, engagement_id=eid), engagement)[0]
+
+
+def _with_scope(findings: list[dict], org_id: str) -> list[dict]:
+    """Attach each finding's scope picture (against its own engagement)."""
+    engagements: dict[str, dict | None] = {}
+    rules: dict[str, tuple] = {}
+    out = []
+    for f in findings:
+        eid = f.get("engagement_id")
+        if eid and eid not in engagements:
+            engagements[eid] = db.get_engagement(eid, org_id)
+            if engagements[eid]:
+                rules[eid] = _scope.rules_for(engagements[eid])
+        eng = engagements.get(eid) if eid else None
+        out.append({**f, "scope": _scope.classify_finding(f, eng, rules[eid])} if eng else f)
+    return out
+
+
 def _assemble_report(eid: str, org_id: str) -> dict:
     e = db.get_engagement(eid, org_id)
     if not e:
         raise HTTPException(status_code=404, detail="Engagement not found")
     rep = build_report(e, _pb_map())
     # Attach findings (with resolved evidence metadata) and org branding.
-    findings = db.list_findings(org_id, engagement_id=eid)
+    # Findings on out-of-scope assets stay out unless a decision included them.
+    findings, scope_summary = _scope.partition(db.list_findings(org_id, engagement_id=eid), e)
+    rep["scope"] = {**scope_summary, "notes": _scope.notes(scope_summary)}
     for f in findings:
         ev = []
         for evid in (f.get("evidence_ids") or []):
@@ -1055,6 +1082,34 @@ def engagement_report(eid: str, format: str = "json",
     return rep
 
 
+@app.get("/api/engagements/{eid}/engagement-report")
+def engagement_report_export(eid: str, format: str = "html",
+                             user: dict = Depends(auth.current_user)):
+    """The client-ready engagement report: rules of engagement, plan, the
+    engagement log as a timeline, findings, an ATT&CK summary and — when
+    coverage was imported — the detection picture. HTML, PDF or JSON."""
+    from . import coverage, engagement_report
+    if format not in ("html", "pdf", "json"):
+        raise HTTPException(status_code=400, detail="Unsupported format")
+    rep = _assemble_report(eid, user["org_id"])
+    e = db.get_engagement(eid, user["org_id"])
+    cov = coverage.view(db.get_coverage(eid, user["org_id"]), e.get("plan") or [], _PLAYS_BY_ID)
+    ctx = engagement_report.build_context(rep, e, db.list_log(eid, user["org_id"]), cov, _pb_map())
+    name = e.get("name")
+    if format == "json":
+        return engagement_report.public_json(ctx)
+    if format == "pdf":
+        return Response(content=engagement_report.to_pdf(ctx), media_type="application/pdf",
+                        headers=_attachment(name, ".engagement-report.pdf"))
+    # Always a download, never rendered from this origin; the document carries
+    # the same policy in a <meta> tag for when it is opened from disk.
+    return Response(
+        content=engagement_report.to_html(ctx), media_type="text/html; charset=utf-8",
+        headers={**_attachment(name, ".engagement-report.html"),
+                 "Content-Security-Policy": engagement_report.CSP + "; sandbox",
+                 "X-Content-Type-Options": "nosniff"})
+
+
 @app.get("/api/engagements/{eid}/navigator")
 def navigator_layer(eid: str, user: dict = Depends(auth.current_user)):
     """Export the engagement as a MITRE ATT&CK Navigator layer (JSON)."""
@@ -1062,8 +1117,9 @@ def navigator_layer(eid: str, user: dict = Depends(auth.current_user)):
     e = db.get_engagement(eid, user["org_id"])
     if not e:
         raise HTTPException(status_code=404, detail="Engagement not found")
-    findings = db.list_findings(user["org_id"], engagement_id=eid)
-    layer = navigator.build_layer(e, _PLAYS_BY_ID, findings)
+    findings = _usable_findings(eid, user["org_id"], e)
+    layer = navigator.build_layer(e, _PLAYS_BY_ID, findings,
+                                  log_entries=db.list_log(eid, user["org_id"]))
     import json as _json
     name = (e.get("name") or "engagement").replace('"', "").replace("\n", "")
     return Response(
@@ -1071,6 +1127,120 @@ def navigator_layer(eid: str, user: dict = Depends(auth.current_user)):
         media_type="application/json",
         headers=_attachment(name, ".navigator.json"),
     )
+
+
+# ── Engagement log (append-only; see server/engagement_log.py) ───
+
+from . import engagement_log as _englog
+
+
+class EngagementLogIn(BaseModel):
+    """One log entry. The timestamp and the operator are never accepted from
+    the client (unknown fields are refused, not ignored): the server stamps the
+    time and records the signed-in user."""
+    model_config = {"extra": "forbid"}
+    step_uid: str = Field(min_length=1, max_length=64)
+    outcome: Literal[_englog.OUTCOMES]
+    target: str | None = Field(default=None, max_length=255, pattern=r"^[^<>\x00-\x1f\x7f]*$")
+    notes: str | None = _LONG
+    # A reference to evidence held elsewhere (file name, ticket id) — text only.
+    evidence_ref: str | None = Field(default=None, max_length=255, pattern=r"^[^<>\x00-\x1f\x7f]*$")
+    evidence_sha256: str | None = Field(default=None, pattern=r"^[0-9a-fA-F]{64}$")
+    # The id of an earlier entry for the same step that this one corrects.
+    supersedes: str | None = Field(default=None, min_length=1, max_length=64)
+
+
+@app.get("/api/engagements/{eid}/log")
+def list_engagement_log(eid: str, user: dict = Depends(auth.current_user)):
+    """The engagement's log in the order it was written, superseded entries
+    included and marked, plus the entry that currently stands for each step."""
+    e = db.get_engagement(eid, user["org_id"])
+    if not e:
+        raise HTTPException(status_code=404, detail="Engagement not found")
+    entries = db.list_log(eid, user["org_id"])
+    current = _englog.for_plan(entries, e.get("plan") or [])
+    return {"engagement_id": eid, "entries": entries,
+            "current": {uid: en["id"] for uid, en in current.items()}}
+
+
+@app.post("/api/engagements/{eid}/log", status_code=201)
+def append_engagement_log(eid: str, body: EngagementLogIn, request: Request,
+                          user: dict = Depends(auth.require_role("operator"))):
+    """Append one entry. Entries are never edited or deleted: to correct one,
+    append a new entry naming it in ``supersedes``."""
+    e = db.get_engagement(eid, user["org_id"])
+    if not e:
+        raise HTTPException(status_code=404, detail="Engagement not found")
+    step = next((s for s in e.get("plan") or [] if s.get("uid") == body.step_uid), None)
+    if not step:
+        raise HTTPException(status_code=400,
+                            detail="That step is not in the saved plan; save the plan first")
+    if body.evidence_sha256 and not (body.evidence_ref or "").strip():
+        raise HTTPException(status_code=400,
+                            detail="A SHA-256 needs an evidence reference to go with it")
+    if db.count_log(eid, user["org_id"]) >= _englog.MAX_ENTRIES:
+        raise HTTPException(status_code=413,
+                            detail=f"This engagement's log is full ({_englog.MAX_ENTRIES} entries)")
+    data = {
+        "technique_id": step.get("tid"),
+        "operator": user["username"],
+        "target": (body.target or "").strip() or None,
+        "outcome": body.outcome,
+        "notes": (body.notes or "").strip() or None,
+        "evidence_ref": (body.evidence_ref or "").strip() or None,
+        "evidence_sha256": body.evidence_sha256.lower() if body.evidence_sha256 else None,
+    }
+    try:
+        lid = db.append_log(user["org_id"], eid, user["id"], body.step_uid, data,
+                            supersedes=body.supersedes)
+    except db.LogConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    db.audit("engagement_log_append", actor_id=user["id"], org_id=user["org_id"],
+             target_id=eid, ip=getattr(request.state, "client_ip", None),
+             detail=f"entry={lid} step={body.step_uid} outcome={body.outcome}"
+                    + (f" supersedes={body.supersedes}" if body.supersedes else ""))
+    return next(en for en in db.list_log(eid, user["org_id"]) if en["id"] == lid)
+
+
+# ── Exercise scenario hand-off (see server/scenario_export.py) ───
+
+class ScenarioExportIn(BaseModel):
+    model_config = {"extra": "forbid"}
+    # Free-text operator notes are left out unless this is set; when it is,
+    # they are pattern-scrubbed, which cannot be guaranteed to catch everything.
+    include_notes: bool = False
+
+
+@app.post("/api/engagements/{eid}/scenario-export")
+def scenario_export_route(eid: str, body: ScenarioExportIn, request: Request,
+                          user: dict = Depends(auth.require_role("operator"))):
+    """Build the Gauntlet scenario for a plan, scrubbed of client and operator
+    detail, and return its exact text for preview and download. Nothing is
+    sent anywhere by the server; the caller saves the text as a file."""
+    from . import scenario_export
+    e = db.get_engagement(eid, user["org_id"])
+    if not e:
+        raise HTTPException(status_code=404, detail="Engagement not found")
+    identities = {}
+    if body.include_notes:
+        org = db.get_org(user["org_id"]) or {}
+        members = db.list_users(user["org_id"])
+        identities = {
+            "org_names": [org.get("name"), db.get_branding(user["org_id"]).get("company_name")],
+            "usernames": [u["username"] for u in members],
+            "emails": [u["email"] for u in members if u.get("email")],
+        }
+    try:
+        out = scenario_export.build(
+            e, db.list_log(eid, user["org_id"]), _usable_findings(eid, user["org_id"], e),
+            _PLAYS_BY_ID, include_notes=body.include_notes, identities=identities)
+    except scenario_export.ScenarioError as exc:
+        raise HTTPException(status_code=exc.status, detail=exc.detail)
+    db.audit("scenario_export", actor_id=user["id"], org_id=user["org_id"], target_id=eid,
+             ip=getattr(request.state, "client_ip", None),
+             detail=(f"format={out['format']} include_notes={int(body.include_notes)} "
+                     f"bytes={out['bytes']} sha256={out['sha256'][:16]}"))
+    return out
 
 
 # ── Shareable report links (client portal) ───────────────────────
@@ -1120,7 +1290,8 @@ def public_share_download(token: str, format: str = "pdf"):
     s = db.resolve_share(token)
     if not s:
         raise HTTPException(status_code=404, detail="This link is invalid or has expired")
-    rep = _assemble_report(s["engagement_id"], s["org_id"])
+    # Same reduced view as the share page: the files must not carry more than it does.
+    rep = _public_projection(_assemble_report(s["engagement_id"], s["org_id"]))
     name = (rep["engagement"].get("name") or "engagement").replace('"', "").replace("\n", "")
     if format == "markdown":
         return Response(content=render_markdown(rep), media_type="text/markdown")
@@ -1254,7 +1425,8 @@ def _validate_finding_enums(severity: str | None, status: str | None) -> None:
 @app.get("/api/findings")
 def list_findings(engagement_id: str | None = None,
                   user: dict = Depends(auth.current_user)):
-    return {"findings": db.list_findings(user["org_id"], engagement_id)}
+    return {"findings": _with_scope(db.list_findings(user["org_id"], engagement_id),
+                                    user["org_id"])}
 
 
 @app.post("/api/findings", status_code=201)
@@ -1278,7 +1450,7 @@ def get_finding(fid: str, user: dict = Depends(auth.current_user)):
     f = db.get_finding(fid, user["org_id"])
     if not f:
         raise HTTPException(status_code=404, detail="Finding not found")
-    return f
+    return _with_scope([f], user["org_id"])[0]
 
 
 def _history_entry(status: str, user: dict, note: str | None) -> dict:
@@ -1338,6 +1510,44 @@ def retest_finding(fid: str, body: RetestIn, request: Request,
     return f
 
 
+class ScopeDecisionIn(BaseModel):
+    model_config = {"extra": "forbid"}
+    include: bool
+    reason: str = Field(min_length=3, max_length=500)
+
+
+@app.post("/api/findings/{fid}/scope-decision")
+def finding_scope_decision(fid: str, body: ScopeDecisionIn, request: Request,
+                           user: dict = Depends(auth.require_role("operator"))):
+    """Record an explicit choice to include (or stop including) a finding whose
+    asset is out of scope. Without one, such a finding is held back from plans,
+    reports and exports. The choice names who made it, when and why, and is
+    written to the audit log."""
+    f = db.get_finding(fid, user["org_id"])
+    if not f:
+        raise HTTPException(status_code=404, detail="Finding not found")
+    eng = db.get_engagement(f.get("engagement_id") or "", user["org_id"])
+    if not eng:
+        raise HTTPException(status_code=400, detail="The finding is not attached to an engagement")
+    current = _scope.classify_finding(f, eng)
+    if current["status"] != _scope.OUT:
+        raise HTTPException(status_code=409,
+                            detail="This finding is not out of scope; there is nothing to decide")
+    decision = {
+        "include": body.include, "reason": body.reason.strip(),
+        "by": user["username"], "at": datetime.now(timezone.utc).isoformat(),
+        "assets": sorted(a["asset"] for a in current["assets"] if a["status"] == _scope.OUT),
+    }
+    history = list(f.get("scope_history") or [])[-49:] + [decision]
+    saved = db.update_finding(fid, user["org_id"],
+                              {"scope_decision": decision, "scope_history": history})
+    db.audit("finding_scope_include" if body.include else "finding_scope_exclude",
+             actor_id=user["id"], org_id=user["org_id"], target_id=fid,
+             ip=getattr(request.state, "client_ip", None),
+             detail=f"engagement={eng['id']} out_of_scope_assets={len(decision['assets'])}")
+    return _with_scope([saved], user["org_id"])[0]
+
+
 @app.get("/api/findings/{fid}/history")
 def finding_history(fid: str, user: dict = Depends(auth.current_user)):
     f = db.get_finding(fid, user["org_id"])
@@ -1392,7 +1602,8 @@ def import_scan(
         raise HTTPException(status_code=413, detail="Import file too large")
     if not contents:
         raise HTTPException(status_code=400, detail="Empty file")
-    if not db.get_engagement(engagement_id, user["org_id"]):
+    engagement = db.get_engagement(engagement_id, user["org_id"])
+    if not engagement:
         raise HTTPException(status_code=404, detail="Engagement not found")
     import json as _json
     try:
@@ -1425,16 +1636,101 @@ def import_scan(
             raise HTTPException(status_code=400,
                                 detail="Import contains a malformed finding")
 
+    # Scope guard: every finding is stored and classified against the rules of
+    # engagement. Nothing is dropped; out-of-scope findings are held back from
+    # plans, reports and exports until someone decides to include them.
+    rules = _scope.rules_for(engagement)
     created = []
+    counts = {_scope.IN: 0, _scope.OUT: 0, _scope.UNKNOWN: 0}
     for fd in clean:
         fd["engagement_id"] = engagement_id
         f = db.create_finding(user["org_id"], user["id"], engagement_id,
                               _finalize_finding(fd))
-        created.append({"id": f["id"], "title": f["title"], "severity": f.get("severity")})
+        sc = _scope.classify_finding(f, engagement, rules)
+        counts[sc["status"]] += 1
+        created.append({"id": f["id"], "title": f["title"], "severity": f.get("severity"),
+                        "scope": sc["status"], "scope_label": sc["label"],
+                        "held_back": sc["held_back"], "assets": sc["assets"][:20]})
     db.audit("scan_import", actor_id=user["id"], org_id=user["org_id"],
              target_id=engagement_id, ip=getattr(request.state, "client_ip", None),
-             detail=f"{source}: {len(created)} finding(s)")
-    return {"source": source, "imported": len(created), "findings": created}
+             detail=(f"{source}: {len(created)} finding(s); scope in={counts[_scope.IN]} "
+                     f"out={counts[_scope.OUT]} unknown={counts[_scope.UNKNOWN]}"))
+    return {"source": source, "imported": len(created), "findings": created,
+            "scope": {"in_scope": counts[_scope.IN], "out_of_scope": counts[_scope.OUT],
+                      "unknown": counts[_scope.UNKNOWN], "held_back": counts[_scope.OUT]}}
+
+
+# ── Detection coverage (Navigator layer → per-technique status) ──
+
+def _read_json_upload(file: UploadFile, cap: int, what: str):
+    """Read an uploaded JSON file under a hard size cap. Untrusted input."""
+    contents = file.file.read(cap + 1)
+    if len(contents) > cap:
+        raise HTTPException(status_code=413, detail=f"{what} too large")
+    if not contents:
+        raise HTTPException(status_code=400, detail="Empty file")
+    import json as _json
+    try:
+        return _json.loads(contents)
+    except (ValueError, RecursionError):
+        raise HTTPException(status_code=400, detail="File is not valid JSON")
+
+
+@app.post("/api/imports/coverage", status_code=201)
+def import_coverage(
+    request: Request,
+    file: UploadFile = File(...),
+    engagement_id: str = Form(..., max_length=64),
+    user: dict = Depends(auth.require_role("operator")),
+):
+    """Import an ATT&CK Navigator layer describing detection coverage for an
+    engagement. A pure parse of the uploaded file: nothing it names is opened
+    or fetched. Replaces any coverage imported earlier for the engagement."""
+    from . import coverage
+    if not db.get_engagement(engagement_id, user["org_id"]):
+        raise HTTPException(status_code=404, detail="Engagement not found")
+    data = _read_json_upload(file, coverage.MAX_LAYER_BYTES, "Coverage layer")
+    try:
+        parsed = coverage.parse_layer(data)
+    except coverage.LayerError as exc:
+        raise HTTPException(status_code=exc.status, detail=exc.detail)
+    parsed["imported_by"] = user["username"]
+    db.set_coverage(user["org_id"], engagement_id, user["id"], parsed)
+    db.audit("coverage_import", actor_id=user["id"], org_id=user["org_id"],
+             target_id=engagement_id, ip=getattr(request.state, "client_ip", None),
+             detail=(f"interpretation={parsed['interpretation']} "
+                     f"techniques={parsed['stats']['techniques']}"))
+    return _coverage_view(engagement_id, user["org_id"])
+
+
+def _coverage_view(eid: str, org_id: str) -> dict:
+    from . import coverage
+    e = db.get_engagement(eid, org_id)
+    if not e:
+        raise HTTPException(status_code=404, detail="Engagement not found")
+    out = coverage.view(db.get_coverage(eid, org_id), e.get("plan") or [], _PLAYS_BY_ID)
+    out["engagement_id"] = eid
+    return out
+
+
+@app.get("/api/engagements/{eid}/coverage")
+def get_coverage(eid: str, user: dict = Depends(auth.current_user)):
+    """Detection coverage for an engagement: per plan step whether its
+    technique is likely detected, partly detected, a blind spot or has no data,
+    summary counts, and the blind-spot techniques a plan could test."""
+    return _coverage_view(eid, user["org_id"])
+
+
+@app.delete("/api/engagements/{eid}/coverage", status_code=204)
+def delete_coverage(eid: str, request: Request,
+                    user: dict = Depends(auth.require_role("operator"))):
+    if not db.get_engagement(eid, user["org_id"]):
+        raise HTTPException(status_code=404, detail="Engagement not found")
+    if not db.delete_coverage(eid, user["org_id"]):
+        raise HTTPException(status_code=404, detail="No detection coverage imported")
+    db.audit("coverage_delete", actor_id=user["id"], org_id=user["org_id"],
+             target_id=eid, ip=getattr(request.state, "client_ip", None))
+    return Response(status_code=204)
 
 
 # ── Findings library ─────────────────────────────────────────────
@@ -1828,8 +2124,14 @@ def ai_scan_plays(body: AiEngagementIn, request: Request,
     if not any(ai_assist.is_imported(f) for f in findings):
         raise HTTPException(status_code=400,
                             detail="No imported scanner findings on this engagement")
+    # Findings the scope guard holds back are never sent, whatever the AI
+    # module's own out-of-scope check makes of them.
+    rules = _scope.rules_for(eng)
+    held = frozenset(f.get("id") for f in findings
+                     if _scope.classify_finding(f, eng, rules)["held_back"])
     return _ai_run(request, user, body.engagement_id, "scan_plays",
-                   lambda: ai_assist.suggest_plays(eng, findings, DEFAULT_PLAYBOOK))
+                   lambda: ai_assist.suggest_plays(eng, findings, DEFAULT_PLAYBOOK,
+                                                   held_ids=held))
 
 
 # Serve the web UI last, so it never shadows the /api routes above.

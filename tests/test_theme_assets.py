@@ -30,7 +30,8 @@ def client(tmp_path, monkeypatch):
 
 
 def test_no_request_to_a_font_cdn_or_any_third_party():
-    for name in ("index.html", "share.html", "app.js", "share.js", "theme.js", "fonts.css"):
+    for name in ("index.html", "share.html", "app.js", "share.js", "theme.js", "fonts.css",
+                 "loop.js", "loop.css"):
         text = (WEB / name).read_text(encoding="utf-8")
         assert "googleapis" not in text and "gstatic" not in text, name
         assert "preconnect" not in text, name
@@ -157,3 +158,14 @@ def test_index_names_are_escaped_where_the_ui_shows_them():
     for line in uses:
         for m in re.finditer(r"\$\{([^}]*attack_name[^}]*)\}", line):
             assert "esc(" in m.group(1), line
+
+
+def test_planner_tolerates_a_technique_missing_from_the_playbook():
+    """A plan step whose technique has no playbook entry must not stop the
+    engagement opening: every plan renderer goes through playOf(), which returns
+    a stand-in with the id escaped."""
+    import re
+    assert "function playOf(tid)" in APP_JS and "technique_id: esc(tid)" in APP_JS
+    # No renderer dereferences a playbook entry straight from a plan step.
+    unguarded = [m.group(0) for m in re.finditer(r"(?:const |, )p=PB\[(?:s|slot)\.tid\][;,]", APP_JS)]
+    assert unguarded == []

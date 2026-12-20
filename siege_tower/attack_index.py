@@ -327,6 +327,21 @@ def technique_status(tid: str) -> str:
     return "ok"
 
 
+def current_id(tid: str) -> str:
+    """The id a retired technique was replaced by (following MITRE's
+    ``revoked-by`` chain), or ``tid`` itself when it is current, merely
+    deprecated, or unknown to the index."""
+    seen = {tid}
+    for _ in range(8):  # chains are short; the bound stops a malformed loop
+        t = technique(tid)
+        nxt = t.get("revoked_by") if t and t.get("revoked") else None
+        if not nxt or nxt in seen:
+            break
+        seen.add(nxt)
+        tid = nxt
+    return tid
+
+
 def tactics() -> list[dict]:
     return [dict(t) for t in load_index()["tactics"]]
 

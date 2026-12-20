@@ -96,6 +96,107 @@ you configure it and switch it on for an engagement.
 
   ![Field report: the attack-path graph and ATT&CK coverage heatmap over the engagement overview, with Markdown, DOCX, PDF, ATT&CK layer and share-link exports](docs/screenshots/report.png)
 
+## The engagement loop
+
+These work with AI assist off; none of them sends anything anywhere.
+
+- **Detection coverage** — on the Build screen, import an ATT&CK Navigator layer
+  that describes what the defenders detect (from the blue team, or from a
+  detection coverage layer another tool exported). Every plan step then shows
+  whether its technique is **likely detected**, **partly detected**, a **blind
+  spot** or has **no data**, with summary counts, a filter, and a list of
+  blind-spot techniques you can add to the plan to test the gap on purpose.
+
+  The layer is read in this order, and the panel says which reading was used:
+  1. each technique's `result` metadata (`detected` / `partial` / `missed`) —
+     the suite hand-off contract `moosearsenal-layer/1`, the reverse of the
+     layer Siege Tower exports;
+  2. otherwise each technique's `score`, placed on the layer's gradient (or
+     0–1 / 0–100): the bottom of the scale is a blind spot, the top third is
+     likely detected, anything between is partly detected;
+  3. otherwise whether the technique is listed and enabled (detected) or listed
+     as disabled (blind spot).
+
+  Retired technique ids are mapped to their current ones through the ATT&CK
+  index; a sub-technique with no entry inherits its parent's status. One layer
+  is kept per engagement (a new import replaces it), encrypted like the rest of
+  the engagement. A layer that records attack results rather than detections is
+  refused.
+
+- **Engagement log** — on the Execute screen, under the step notes, an
+  append-only record of what actually happened at each step: the time (set by
+  the server), the operator (the signed-in account — a name typed into a request
+  is refused), the target, the outcome (`succeeded` / `attempted` / `stopped`,
+  the hand-off contract's values), notes, and an evidence reference as text
+  (a file name or ticket id, optionally with the file's SHA-256 — nothing is
+  uploaded). An entry is never edited or deleted: a correction is a new entry
+  that supersedes the earlier one, and both stay visible. When a step has a log
+  entry, the exported ATT&CK Navigator layer takes that technique's `result`
+  from the log; steps without one fall back to the step documentation.
+
+- **Engagement report** — from the Field report window, download a client-ready
+  report as **HTML** or **PDF**: overview, rules of engagement, the plan with the
+  result that stands for each step, the engagement log as a timeline, the
+  findings (CWE, description, impact, remediation, affected assets), an ATT&CK
+  summary by tactic and — when detection coverage was imported — the detection
+  picture: what succeeded where the defenders are blind, which blind spots the
+  plan tested, and which it did not. The HTML file is self-contained (inline
+  CSS, no script, no external resource) and carries its own
+  Content-Security-Policy; the PDF uses the existing report exporter. Every
+  value is escaped.
+
+- **Scope guard** — every finding's assets (host names, URLs, IP addresses,
+  networks) are compared with the engagement's in-scope targets and out-of-scope
+  list, and the finding is marked **in scope**, **out of scope** or **scope
+  unknown**. A scan import reports the split and stores every finding — nothing
+  is dropped. A finding on an out-of-scope asset stays visible in the Findings
+  panel but is **held back** from reports, share links, the ATT&CK layer, AI
+  play suggestions and the exercise scenario until someone clicks *Include it
+  anyway* and gives a reason; that decision records who, when and why, is
+  written to the audit log, and can be reversed.
+
+  Scope entries understood: an exact host (`app.example.com`), a wildcard
+  (`*.example.com` — sub-domains at any depth, not the bare domain), an IP
+  address, a CIDR network, an address range (`10.0.0.10-10.0.0.50`), and a URL
+  (host, plus the port and path prefix when given). An out-of-scope entry
+  always wins over an in-scope one, and an out-of-scope host takes its
+  sub-domains with it. Names are never resolved: a host-name asset cannot match
+  an IP range and is reported as unknown. The classification is recomputed
+  whenever it is shown, so changing the rules of engagement re-sorts existing
+  findings.
+
+- **Exercise scenario (hand-off to Gauntlet)** — *Field report → Exercise
+  scenario…* turns the saved plan into a scenario file that Gauntlet imports
+  as it is (Scenarios → Import YAML, i.e. `POST /api/scenarios/import`): one
+  inject per plan step, in order, each linked to the next, with the ATT&CK
+  technique, the tactic as the act, and one objective per tactic.
+
+  The file is **scrubbed, always**. It is built from an allow-list, not by
+  deleting things: only ATT&CK technique ids and names, tactics, step order,
+  the generic playbook text that ships with Siege Tower, outcome values
+  (succeeded / attempted / stopped / planned), known objective, box-type and
+  restriction keys, and CWE ids can appear. Engagement and client names,
+  authorisation references, contacts, host names, domains, URLs, IP addresses
+  and ranges, usernames, operator identities, evidence references, finding
+  titles and descriptions, RoE notes and AI-drafted notes are never written.
+  Systems appear as neutral placeholders — `HOST-1`, `NET-1`, `DOMAIN-1`,
+  `ASSET-1`, and `ORG` for the client — and the same system gets the same
+  placeholder everywhere in one file. Times are offsets from the start of the
+  exercise (`T+01:30`, from the playbook's estimates), never dates. Findings
+  held back by the scope guard contribute nothing.
+
+  Free-text notes are left out. Ticking *Include operator notes* adds them
+  after a scrubber has replaced every value the engagement is known to hold
+  and a set of patterns (addresses, host names, URLs, e-mail addresses,
+  credentials, tokens, phone numbers). **Pattern scrubbing of free text cannot
+  be guaranteed** — a person's name or an unusual secret has no pattern — and
+  the dialog says so.
+
+  The dialog shows the exact file before anything is saved, and the download
+  is made from that same text. It is a file download only: Siege Tower sends
+  nothing to Gauntlet or anywhere else. The file name is always
+  `siegetower-scenario.yaml`.
+
 ## AI assist (optional, off by default)
 
 Siege Tower can ask Anthropic's Claude to draft four things for a consultant to
@@ -153,7 +254,13 @@ siege_tower/        # the planning engine — zero dependencies, importable anyw
   cli.py            #   standalone command-line interface
 server/             # a thin FastAPI app wrapping the engine (SQLite persistence)
   ai_assist.py      #   optional LLM drafting (off by default; see "AI assist")
+  coverage.py       #   detection coverage import (Navigator layer → status per technique)
+  engagement_log.py #   the append-only engagement log
+  engagement_report.py #  the engagement report (HTML + PDF)
+  scope.py          #   scope guard: asset vs. rules of engagement (urllib.parse + ipaddress)
+  scenario_export.py #  scrubbed exercise scenario for Gauntlet (allow-list + YAML emitter)
 web/                # the planner UI (fetches from the server; no build step)
+  loop.js, loop.css #   the engagement loop UI (text nodes only)
 integrations/bulwark/   # how to embed the engine in a larger platform
 tests/              # engine + API tests
 ```
@@ -170,13 +277,20 @@ All endpoints are planning/documentation only — none execute anything or conta
 | `GET`  | `/api/engagements/{id}/navigator` | export a MITRE ATT&CK Navigator layer (JSON) |
 | `POST/GET/DELETE` | `/api/engagements/{id}/shares`, `/api/shares/{id}` | create / list / revoke read-only client links |
 | `GET`  | `/api/share/{token}` (public) | client-facing read-only report + `/download` |
+| `POST` | `/api/imports/coverage` | import a Navigator layer of detection coverage for an engagement (operator; max 2 MiB) |
+| `GET/DELETE` | `/api/engagements/{id}/coverage` | per-step detection status, counts and blind spots / remove the imported layer |
+| `GET/POST` | `/api/engagements/{id}/log` | read / append to the engagement log (append-only; `supersedes` corrects an entry; no edit or delete route exists) |
 | `GET`  | `/api/engagements` | list saved engagements (with progress) |
 | `POST` | `/api/engagements` | save a new engagement |
 | `GET/PUT/DELETE` | `/api/engagements/{id}` | read / update / remove one |
 | `GET`  | `/api/engagements/{id}/report?format=json\|markdown\|docx\|pdf` | compile the report (branded DOCX/PDF include findings) |
 | `GET/POST/PUT/DELETE` | `/api/findings`, `/api/library` | findings & reusable findings library |
+| `POST` | `/api/imports` | import a Bulwark or SARIF scan as findings; the answer classifies each one against the rules of engagement |
+| `POST` | `/api/findings/{id}/scope-decision` | include (or hold back again) a finding on an out-of-scope asset — reason required, audited (operator) |
 | `POST/GET` | `/api/evidence` (+`/{id}/download`) | upload / fetch evidence (hashed, encrypted) |
 | `GET`  | `/api/cvss?vector=...` | CVSS v3.1 score + severity |
+| `GET`  | `/api/engagements/{id}/engagement-report?format=html\|pdf\|json` | the engagement report: RoE, plan, log timeline, findings, ATT&CK summary, detection picture |
+| `POST` | `/api/engagements/{id}/scenario-export` | build the scrubbed Gauntlet scenario (`{"include_notes": false}`); returns the file text, its size and SHA-256 for preview and download (operator) |
 | `GET/PUT` `POST/DELETE` | `/api/branding` (+`/logo`) | org report branding: colours, company, footer, logo (admin) |
 | `GET`  | `/api/ai/status?engagement_id=` | is AI assist configured / on for this engagement; what each feature sends |
 | `PUT`  | `/api/ai/engagements/{id}` | per-engagement AI assist switch (operator, audited) |

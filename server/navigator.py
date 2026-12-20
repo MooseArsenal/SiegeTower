@@ -59,9 +59,22 @@ def _technique_meta(tid: str) -> list[dict]:
     return [{"name": "technique", "value": name}] if name else []
 
 
-def build_layer(engagement: dict, plays_by_id: dict, findings: list | None = None) -> dict:
+# Engagement-log outcomes are already contract results; this is how they look.
+_LOG_STYLE = {
+    "succeeded": _OUTCOME["succeeded"], "attempted": _OUTCOME["attempted"],
+    "stopped": ("#9C2B1B", 30, "Stopped"),
+}
+
+
+def build_layer(engagement: dict, plays_by_id: dict, findings: list | None = None,
+                log_entries: list | None = None) -> dict:
+    """``log_entries`` is the engagement's append-only log (``db.list_log``).
+    Where a step has a standing log entry, the technique's ``result`` is that
+    entry's outcome; steps without one fall back to the step documentation."""
+    from . import engagement_log
     plan = engagement.get("plan", []) or []
     logs = engagement.get("logs", {}) or {}
+    logged = engagement_log.for_plan(log_entries or [], plan)
     name = (engagement.get("name") or "Siege Tower engagement")[:255]
 
     techniques: dict[str, dict] = {}
@@ -73,18 +86,29 @@ def build_layer(engagement: dict, plays_by_id: dict, findings: list | None = Non
             continue
         play = plays_by_id.get(tid)
         log = logs.get(slot.get("uid"), {}) or {}
-        oc = log.get("outcome") or "planned"
-        result = _RESULT.get(oc, "planned")
+        entry = logged.get(slot.get("uid"))
+        if entry and entry.get("outcome") in _LOG_STYLE:
+            oc = result = entry["outcome"]
+            style = _LOG_STYLE[result]
+            operator = entry.get("operator")
+        else:
+            entry = None
+            oc = log.get("outcome") or "planned"
+            result = _RESULT.get(oc, "planned")
+            style = _OUTCOME.get(oc, _OUTCOME["planned"])
+            operator = log.get("operator")
         prior = results.get(tid)
         if prior is not None and _RESULT_RANK[prior] >= _RESULT_RANK[result]:
             continue  # an earlier slot for this technique already says more
         results[tid] = result
-        color, score, _label = _OUTCOME.get(oc, _OUTCOME["planned"])
+        color, score, _label = style
         title = play.name if play else (attack_index.technique_name(tid) or tid)
         comment = title + f" — {oc.replace('_', ' ')}"
         meta = [{"name": "outcome", "value": oc}, {"name": "result", "value": result}]
-        if log.get("operator"):
-            meta.append({"name": "operator", "value": log["operator"]})
+        if entry:
+            meta.append({"name": "source", "value": "engagement-log"})
+        if operator:
+            meta.append({"name": "operator", "value": operator})
         meta += _technique_meta(tid)
         entry = {
             "techniqueID": tid, "score": score, "color": color,

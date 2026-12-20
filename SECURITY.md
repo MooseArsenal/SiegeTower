@@ -26,6 +26,10 @@ references, operator names, notes, evidence references).
 | **Single sign-on (optional)** | OIDC Authorization-Code login when configured. The ID token is verified (signature via the provider JWKS, plus issuer, audience, expiry, and nonce) before a session is issued; users can be auto-provisioned into the default org. Off unless the four `SIEGETOWER_OIDC_*` variables are set. |
 | **Self-service signup (optional)** | Off by default. When `SIEGETOWER_ALLOW_SIGNUP=1`, public signup creates a **new, isolated org + admin** (never joins an existing org); rate-limited. The sign-up response and its timing are the same whether or not the username already exists, and it never returns a session: the caller signs in afterwards. (Sign-up followed by a sign-in attempt can still tell an attacker whether a name was free, at the cost of creating an audited account per probe; keep sign-up off unless you need it.) |
 | **Audit log** | Append-only record of logins (success and failure), logout, password changes, user management, and engagement create/update/delete/purge — with actor, org, target, IP, and timestamp. Admins read it at `GET /api/audit`. |
+| **Engagement log** | `POST /api/engagements/{id}/log` appends; there is no edit or delete route, the data layer has no update or delete function for the table, and a database trigger aborts any `UPDATE` of it. The timestamp is the server's and the operator is the authenticated user; a request that carries either (or any other unknown field) is refused with 422. A correction is a new entry naming the one it supersedes (same engagement, same step, once). Entries are encrypted at rest, capped at 10,000 per engagement, and removed only when an admin purges the engagement. Each append is audited (`engagement_log_append`: entry id, step and outcome — never the notes). |
+| **Engagement report** | `GET /api/engagements/{id}/engagement-report` needs a session and only ever reads the caller's organisation. Every value in it is user input or imported text, so each renderer escapes each value for its own format (HTML text and attributes; ReportLab paragraph markup). The HTML report is sent as a download with `Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; img-src data:; sandbox`, and the file repeats that policy in a `<meta>` tag for when it is opened from disk: no script, no form, no link and no remote resource. The accent colour and logo are re-validated (six hex digits; a raster `data:` image) before they reach the document. Rendering fetches nothing. |
+| **Scope guard** | Findings are classified against the rules of engagement with `urllib.parse` and `ipaddress` only — no name is resolved and nothing is contacted. The comparison fails closed: an explicit out-of-scope entry beats any in-scope entry, an out-of-scope host covers its sub-domains, a network asset is out of scope as soon as it overlaps an excluded range, and a value with whitespace, control characters, a backslash or an unparseable host is "unknown", never "in". Out-of-scope findings are stored but held back from reports, share links, the ATT&CK layer, AI suggestions and scenario exports. Including one takes `POST /api/findings/{id}/scope-decision` (operator role, reason required); the decision is stored with the user and time, covers only the out-of-scope assets it was made about, cannot be set through the ordinary finding save, and is audited as `finding_scope_include` / `finding_scope_exclude`. |
+| **Scenario export** | `POST /api/engagements/{id}/scenario-export` (operator role, same per-organisation check as every engagement route) builds a Gauntlet scenario from a plan. It is an allow-list: a value is written only if it comes from the ATT&CK index, the playbook shipped with Siege Tower, Siege Tower's own vocabularies, or matches `CWE-<digits>`; everything the client or the team typed is left out or replaced by a placeholder that is stable within the file. There is no request option that turns this off — unknown options are refused. Timestamps are never exported; clocks are step offsets. The optional notes pass through a best-effort pattern scrubber, and the response and the UI state that this cannot be guaranteed. YAML is written by a small emitter that quotes every string, so stored text cannot add keys, documents, anchors or tags. The server sends the file nowhere; the browser saves the previewed text. Each export is audited as `scenario_export` with the size, the hash and whether notes were included — never the content. |
 | **Retention** | Deletes are soft (the row is retained with a `deleted_at` stamp). Hard erasure is an admin-only, audited `DELETE /api/engagements/{id}/purge`. |
 | **Error handling** | Unhandled errors return a generic 500; details are logged server-side only. |
 
@@ -60,10 +64,25 @@ app is usable but never open:
 | `SIEGETOWER_ATTACK_CACHE` | Path of the synced ATT&CK index. | `attack_index.cache.json` next to the database |
 | `SIEGETOWER_EVIDENCE_DIR` | Directory for uploaded evidence files (encrypted at rest, 0600). | `evidence_store/` next to the app |
 | `SIEGETOWER_MAX_EVIDENCE_BYTES` | Max size of a single evidence upload. | `26214400` (25 MiB) |
+| `SIEGETOWER_MAX_LAYER_BYTES` | Max size of an imported detection coverage layer. | `2097152` (2 MiB) |
 
 Every setting was previously named `SIEGE_*`. The old names are still read as a
 fallback, and the first use of one logs a single deprecation warning naming the
 `SIEGETOWER_*` variable to switch to (never its value).
+
+## Imported files
+
+Everything a user uploads is treated as hostile input. For each kind of import:
+the size is capped before parsing, the JSON is type-checked field by field and
+anything that is not the expected shape is refused with a 4xx, values are
+clipped, stored encrypted with the engagement, and shown in the UI as text
+nodes (never as markup). Nothing named inside a file — a link, a URL, a path —
+is ever opened or fetched.
+
+| Import | Route | Limit | Notes |
+| --- | --- | --- | --- |
+| Scan results (Bulwark JSON, SARIF) | `POST /api/imports` | `SIEGETOWER_MAX_EVIDENCE_BYTES`, 2000 findings | Operator role; each finding passes the same validation as a hand-entered one and is then classified by the scope guard. Asset strings are compared, never fetched. Audited as `scan_import` with the in / out / unknown counts. |
+| Detection coverage (ATT&CK Navigator layer) | `POST /api/imports/coverage` | `SIEGETOWER_MAX_LAYER_BYTES` (default 2 MiB), 5000 techniques | Operator role; scoped to the caller's organisation; technique ids must be well-formed ATT&CK ids; only the status per technique, the layer's name and its generator/schema labels are kept. Audited as `coverage_import` / `coverage_delete`. |
 
 ## ATT&CK technique list (outbound request)
 
