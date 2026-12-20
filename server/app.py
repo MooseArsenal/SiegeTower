@@ -1055,6 +1055,34 @@ def engagement_report(eid: str, format: str = "json",
     return rep
 
 
+@app.get("/api/engagements/{eid}/engagement-report")
+def engagement_report_export(eid: str, format: str = "html",
+                             user: dict = Depends(auth.current_user)):
+    """The client-ready engagement report: rules of engagement, plan, the
+    engagement log as a timeline, findings, an ATT&CK summary and — when
+    coverage was imported — the detection picture. HTML, PDF or JSON."""
+    from . import coverage, engagement_report
+    if format not in ("html", "pdf", "json"):
+        raise HTTPException(status_code=400, detail="Unsupported format")
+    rep = _assemble_report(eid, user["org_id"])
+    e = db.get_engagement(eid, user["org_id"])
+    cov = coverage.view(db.get_coverage(eid, user["org_id"]), e.get("plan") or [], _PLAYS_BY_ID)
+    ctx = engagement_report.build_context(rep, e, db.list_log(eid, user["org_id"]), cov, _pb_map())
+    name = e.get("name")
+    if format == "json":
+        return engagement_report.public_json(ctx)
+    if format == "pdf":
+        return Response(content=engagement_report.to_pdf(ctx), media_type="application/pdf",
+                        headers=_attachment(name, ".engagement-report.pdf"))
+    # Always a download, never rendered from this origin; the document carries
+    # the same policy in a <meta> tag for when it is opened from disk.
+    return Response(
+        content=engagement_report.to_html(ctx), media_type="text/html; charset=utf-8",
+        headers={**_attachment(name, ".engagement-report.html"),
+                 "Content-Security-Policy": engagement_report.CSP + "; sandbox",
+                 "X-Content-Type-Options": "nosniff"})
+
+
 @app.get("/api/engagements/{eid}/navigator")
 def navigator_layer(eid: str, user: dict = Depends(auth.current_user)):
     """Export the engagement as a MITRE ATT&CK Navigator layer (JSON)."""

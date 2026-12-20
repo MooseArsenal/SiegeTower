@@ -293,6 +293,29 @@ async function logAppend(stepUid){
   }catch(e){ say('Could not reach the server; nothing was logged.'); }
 }
 
+/* ── 3. Engagement report (HTML / PDF download) ───────────────── */
+function saveBlob(blob, filename){
+  const url=URL.createObjectURL(blob);
+  const a=document.createElement('a'); a.href=url; a.download=filename;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(()=>URL.revokeObjectURL(url),1500);
+}
+function safeBase(){ return ($('#fName').value||'engagement').replace(/[^\w.-]+/g,'_'); }
+
+async function reportDownload(fmt){
+  const note=$('#repDlNote');
+  if(!state.engagementId){ if(note) note.textContent='Save the engagement first to download.'; return; }
+  if(note) note.textContent='Preparing…';
+  try{
+    const r=await api('/api/engagements/'+encodeURIComponent(state.engagementId)+'/engagement-report?format='+fmt);
+    if(!r.ok){ if(note) note.textContent='Download failed.'; return; }
+    // Saved as a file, never opened in this page: the report holds client text.
+    saveBlob(await r.blob(), safeBase()+'.engagement-report.'+fmt);
+    if(note) note.textContent='';
+  }catch(e){ if(note) note.textContent='Download failed.'; }
+}
+document.querySelectorAll('[data-engrep]').forEach(b=>{ b.onclick=()=>reportDownload(b.dataset.engrep); });
+
 /* ── Hooks called from app.js ─────────────────────────────────── */
 window.stLoop={
   afterBoard(){ covDecorateBoard(); },

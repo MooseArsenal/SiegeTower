@@ -134,6 +134,17 @@ These work with AI assist off; none of them sends anything anywhere.
   entry, the exported ATT&CK Navigator layer takes that technique's `result`
   from the log; steps without one fall back to the step documentation.
 
+- **Engagement report** — from the Field report window, download a client-ready
+  report as **HTML** or **PDF**: overview, rules of engagement, the plan with the
+  result that stands for each step, the engagement log as a timeline, the
+  findings (CWE, description, impact, remediation, affected assets), an ATT&CK
+  summary by tactic and — when detection coverage was imported — the detection
+  picture: what succeeded where the defenders are blind, which blind spots the
+  plan tested, and which it did not. The HTML file is self-contained (inline
+  CSS, no script, no external resource) and carries its own
+  Content-Security-Policy; the PDF uses the existing report exporter. Every
+  value is escaped.
+
 ## AI assist (optional, off by default)
 
 Siege Tower can ask Anthropic's Claude to draft four things for a consultant to
@@ -193,6 +204,7 @@ server/             # a thin FastAPI app wrapping the engine (SQLite persistence
   ai_assist.py      #   optional LLM drafting (off by default; see "AI assist")
   coverage.py       #   detection coverage import (Navigator layer → status per technique)
   engagement_log.py #   the append-only engagement log
+  engagement_report.py #  the engagement report (HTML + PDF)
 web/                # the planner UI (fetches from the server; no build step)
   loop.js, loop.css #   the engagement loop UI (text nodes only)
 integrations/bulwark/   # how to embed the engine in a larger platform
@@ -221,6 +233,7 @@ All endpoints are planning/documentation only — none execute anything or conta
 | `GET/POST/PUT/DELETE` | `/api/findings`, `/api/library` | findings & reusable findings library |
 | `POST/GET` | `/api/evidence` (+`/{id}/download`) | upload / fetch evidence (hashed, encrypted) |
 | `GET`  | `/api/cvss?vector=...` | CVSS v3.1 score + severity |
+| `GET`  | `/api/engagements/{id}/engagement-report?format=html\|pdf\|json` | the engagement report: RoE, plan, log timeline, findings, ATT&CK summary, detection picture |
 | `GET/PUT` `POST/DELETE` | `/api/branding` (+`/logo`) | org report branding: colours, company, footer, logo (admin) |
 | `GET`  | `/api/ai/status?engagement_id=` | is AI assist configured / on for this engagement; what each feature sends |
 | `PUT`  | `/api/ai/engagements/{id}` | per-engagement AI assist switch (operator, audited) |
