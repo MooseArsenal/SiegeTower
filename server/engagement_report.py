@@ -179,6 +179,7 @@ def build_context(rep: dict, engagement: dict, log_entries: list, coverage: dict
         "attack": {"attack_version": attack_index.attack_version(), "by_tactic": by_tactic,
                    "techniques": len(techs)},
         "detection": detection,
+        "scope_notes": list((rep.get("scope") or {}).get("notes") or []),
         "findings": _sorted_findings(findings),
         "severity_counts": _severity_counts(findings),
     }
@@ -305,8 +306,6 @@ def to_html(ctx: dict) -> str:
                   ("Time budget (hours)", roe.get("time_budget_hours"))]))
     if roe.get("roe_notes"):
         o.append(f"<h3>Notes</h3><p class=\"pre\">{_e(roe['roe_notes'])}</p>")
-    for line in ctx.get("scope_notes") or []:
-        o.append(f"<div class=\"note\">{_e(line)}</div>")
 
     o.append("<h2>Plan</h2>")
     if ctx["steps"]:
@@ -401,6 +400,8 @@ def to_html(ctx: dict) -> str:
                 o.append(f"<p class=\"faint\">…and {_e(more)} more.</p>")
 
     o.append("<h2>Findings</h2>")
+    for line in ctx.get("scope_notes") or []:
+        o.append(f"<div class=\"note\">{_e(line)}</div>")
     if not ctx["findings"]:
         o.append("<p>No findings recorded.</p>")
     for i, f in enumerate(ctx["findings"], 1):
@@ -554,8 +555,6 @@ def to_pdf(ctx: dict) -> bytes:
         story.append(kv(k, v))
     if roe.get("roe_notes"):
         story.append(Paragraph(f"<b>Notes:</b> {pre(roe['roe_notes'])}", body))
-    for line in ctx.get("scope_notes") or []:
-        story.append(Paragraph(f"<i>{esc(line)}</i>", body))
 
     story.append(Paragraph("Plan", h1))
     if ctx["steps"]:
@@ -652,6 +651,8 @@ def to_pdf(ctx: dict) -> bytes:
                 story.append(Paragraph(f"<i>…and {esc(more)} more.</i>", body))
 
     story.append(Paragraph("Findings", h1))
+    for line in ctx.get("scope_notes") or []:
+        story.append(Paragraph(f"<i>{esc(line)}</i>", body))
     if not ctx["findings"]:
         story.append(Paragraph("No findings recorded.", body))
     for i, f in enumerate(ctx["findings"], 1):

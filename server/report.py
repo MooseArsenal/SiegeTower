@@ -127,6 +127,9 @@ def render_markdown(rep: dict) -> str:
     bo = rep["summary"]["by_outcome"]
     if bo:
         out.append(f"- **By outcome:** " + ", ".join(f"{_lbl(k)}: {v}" for k, v in sorted(bo.items())))
+    # Say so when findings on out-of-scope assets were held back or included.
+    for line in (rep.get("scope") or {}).get("notes") or []:
+        out.append(f"- **Scope:** {line}")
     findings = rep.get("findings") or []
     if findings:
         order = {"critical": 0, "high": 1, "medium": 2, "low": 3, "informational": 4}

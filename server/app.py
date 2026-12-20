@@ -1007,13 +1007,40 @@ def _public_projection(rep: dict) -> dict:
     return out
 
 
+from . import scope as _scope
+
+
+def _usable_findings(eid: str, org_id: str, engagement: dict) -> list[dict]:
+    """The engagement's findings that may feed plans and exports: everything
+    except findings on out-of-scope assets nobody has decided to include."""
+    return _scope.partition(db.list_findings(org_id, engagement_id=eid), engagement)[0]
+
+
+def _with_scope(findings: list[dict], org_id: str) -> list[dict]:
+    """Attach each finding's scope picture (against its own engagement)."""
+    engagements: dict[str, dict | None] = {}
+    rules: dict[str, tuple] = {}
+    out = []
+    for f in findings:
+        eid = f.get("engagement_id")
+        if eid and eid not in engagements:
+            engagements[eid] = db.get_engagement(eid, org_id)
+            if engagements[eid]:
+                rules[eid] = _scope.rules_for(engagements[eid])
+        eng = engagements.get(eid) if eid else None
+        out.append({**f, "scope": _scope.classify_finding(f, eng, rules[eid])} if eng else f)
+    return out
+
+
 def _assemble_report(eid: str, org_id: str) -> dict:
     e = db.get_engagement(eid, org_id)
     if not e:
         raise HTTPException(status_code=404, detail="Engagement not found")
     rep = build_report(e, _pb_map())
     # Attach findings (with resolved evidence metadata) and org branding.
-    findings = db.list_findings(org_id, engagement_id=eid)
+    # Findings on out-of-scope assets stay out unless a decision included them.
+    findings, scope_summary = _scope.partition(db.list_findings(org_id, engagement_id=eid), e)
+    rep["scope"] = {**scope_summary, "notes": _scope.notes(scope_summary)}
     for f in findings:
         ev = []
         for evid in (f.get("evidence_ids") or []):
@@ -1090,7 +1117,7 @@ def navigator_layer(eid: str, user: dict = Depends(auth.current_user)):
     e = db.get_engagement(eid, user["org_id"])
     if not e:
         raise HTTPException(status_code=404, detail="Engagement not found")
-    findings = db.list_findings(user["org_id"], engagement_id=eid)
+    findings = _usable_findings(eid, user["org_id"], e)
     layer = navigator.build_layer(e, _PLAYS_BY_ID, findings,
                                   log_entries=db.list_log(eid, user["org_id"]))
     import json as _json
@@ -1356,7 +1383,8 @@ def _validate_finding_enums(severity: str | None, status: str | None) -> None:
 @app.get("/api/findings")
 def list_findings(engagement_id: str | None = None,
                   user: dict = Depends(auth.current_user)):
-    return {"findings": db.list_findings(user["org_id"], engagement_id)}
+    return {"findings": _with_scope(db.list_findings(user["org_id"], engagement_id),
+                                    user["org_id"])}
 
 
 @app.post("/api/findings", status_code=201)
@@ -1380,7 +1408,7 @@ def get_finding(fid: str, user: dict = Depends(auth.current_user)):
     f = db.get_finding(fid, user["org_id"])
     if not f:
         raise HTTPException(status_code=404, detail="Finding not found")
-    return f
+    return _with_scope([f], user["org_id"])[0]
 
 
 def _history_entry(status: str, user: dict, note: str | None) -> dict:
@@ -1440,6 +1468,44 @@ def retest_finding(fid: str, body: RetestIn, request: Request,
     return f
 
 
+class ScopeDecisionIn(BaseModel):
+    model_config = {"extra": "forbid"}
+    include: bool
+    reason: str = Field(min_length=3, max_length=500)
+
+
+@app.post("/api/findings/{fid}/scope-decision")
+def finding_scope_decision(fid: str, body: ScopeDecisionIn, request: Request,
+                           user: dict = Depends(auth.require_role("operator"))):
+    """Record an explicit choice to include (or stop including) a finding whose
+    asset is out of scope. Without one, such a finding is held back from plans,
+    reports and exports. The choice names who made it, when and why, and is
+    written to the audit log."""
+    f = db.get_finding(fid, user["org_id"])
+    if not f:
+        raise HTTPException(status_code=404, detail="Finding not found")
+    eng = db.get_engagement(f.get("engagement_id") or "", user["org_id"])
+    if not eng:
+        raise HTTPException(status_code=400, detail="The finding is not attached to an engagement")
+    current = _scope.classify_finding(f, eng)
+    if current["status"] != _scope.OUT:
+        raise HTTPException(status_code=409,
+                            detail="This finding is not out of scope; there is nothing to decide")
+    decision = {
+        "include": body.include, "reason": body.reason.strip(),
+        "by": user["username"], "at": datetime.now(timezone.utc).isoformat(),
+        "assets": sorted(a["asset"] for a in current["assets"] if a["status"] == _scope.OUT),
+    }
+    history = list(f.get("scope_history") or [])[-49:] + [decision]
+    saved = db.update_finding(fid, user["org_id"],
+                              {"scope_decision": decision, "scope_history": history})
+    db.audit("finding_scope_include" if body.include else "finding_scope_exclude",
+             actor_id=user["id"], org_id=user["org_id"], target_id=fid,
+             ip=getattr(request.state, "client_ip", None),
+             detail=f"engagement={eng['id']} out_of_scope_assets={len(decision['assets'])}")
+    return _with_scope([saved], user["org_id"])[0]
+
+
 @app.get("/api/findings/{fid}/history")
 def finding_history(fid: str, user: dict = Depends(auth.current_user)):
     f = db.get_finding(fid, user["org_id"])
@@ -1494,7 +1560,8 @@ def import_scan(
         raise HTTPException(status_code=413, detail="Import file too large")
     if not contents:
         raise HTTPException(status_code=400, detail="Empty file")
-    if not db.get_engagement(engagement_id, user["org_id"]):
+    engagement = db.get_engagement(engagement_id, user["org_id"])
+    if not engagement:
         raise HTTPException(status_code=404, detail="Engagement not found")
     import json as _json
     try:
@@ -1527,16 +1594,28 @@ def import_scan(
             raise HTTPException(status_code=400,
                                 detail="Import contains a malformed finding")
 
+    # Scope guard: every finding is stored and classified against the rules of
+    # engagement. Nothing is dropped; out-of-scope findings are held back from
+    # plans, reports and exports until someone decides to include them.
+    rules = _scope.rules_for(engagement)
     created = []
+    counts = {_scope.IN: 0, _scope.OUT: 0, _scope.UNKNOWN: 0}
     for fd in clean:
         fd["engagement_id"] = engagement_id
         f = db.create_finding(user["org_id"], user["id"], engagement_id,
                               _finalize_finding(fd))
-        created.append({"id": f["id"], "title": f["title"], "severity": f.get("severity")})
+        sc = _scope.classify_finding(f, engagement, rules)
+        counts[sc["status"]] += 1
+        created.append({"id": f["id"], "title": f["title"], "severity": f.get("severity"),
+                        "scope": sc["status"], "scope_label": sc["label"],
+                        "held_back": sc["held_back"], "assets": sc["assets"][:20]})
     db.audit("scan_import", actor_id=user["id"], org_id=user["org_id"],
              target_id=engagement_id, ip=getattr(request.state, "client_ip", None),
-             detail=f"{source}: {len(created)} finding(s)")
-    return {"source": source, "imported": len(created), "findings": created}
+             detail=(f"{source}: {len(created)} finding(s); scope in={counts[_scope.IN]} "
+                     f"out={counts[_scope.OUT]} unknown={counts[_scope.UNKNOWN]}"))
+    return {"source": source, "imported": len(created), "findings": created,
+            "scope": {"in_scope": counts[_scope.IN], "out_of_scope": counts[_scope.OUT],
+                      "unknown": counts[_scope.UNKNOWN], "held_back": counts[_scope.OUT]}}
 
 
 # ── Detection coverage (Navigator layer → per-technique status) ──
@@ -2003,8 +2082,14 @@ def ai_scan_plays(body: AiEngagementIn, request: Request,
     if not any(ai_assist.is_imported(f) for f in findings):
         raise HTTPException(status_code=400,
                             detail="No imported scanner findings on this engagement")
+    # Findings the scope guard holds back are never sent, whatever the AI
+    # module's own out-of-scope check makes of them.
+    rules = _scope.rules_for(eng)
+    held = frozenset(f.get("id") for f in findings
+                     if _scope.classify_finding(f, eng, rules)["held_back"])
     return _ai_run(request, user, body.engagement_id, "scan_plays",
-                   lambda: ai_assist.suggest_plays(eng, findings, DEFAULT_PLAYBOOK))
+                   lambda: ai_assist.suggest_plays(eng, findings, DEFAULT_PLAYBOOK,
+                                                   held_ids=held))
 
 
 # Serve the web UI last, so it never shadows the /api routes above.

@@ -881,14 +881,17 @@ def is_imported(finding: dict) -> bool:
     return "imported" in (finding.get("tags") or [])
 
 
-def suggest_plays(engagement: dict, findings: list[dict], playbook: list) -> tuple[dict, dict]:
+def suggest_plays(engagement: dict, findings: list[dict], playbook: list,
+                  held_ids: frozenset = frozenset()) -> tuple[dict, dict]:
     """Suggest playbook entries worth planning/documenting next for imported
     scanner findings. Not saved.
 
     Scope is enforced here, before and after the model: findings whose assets
     fall under the engagement's out-of-scope list are never sent, plays the
     engagement's rules exclude are never offered, and any suggestion naming a
-    finding or play outside those two sets is dropped."""
+    finding or play outside those two sets is dropped. ``held_ids`` names
+    findings the scope guard (server/scope.py) is holding back; they are never
+    sent either."""
     nonce = secrets.token_hex(8)
     oos = [x for x in (engagement.get("out_of_scope") or []) if isinstance(x, str)]
     allowed, excluded_reasons = permitted_plays(engagement, playbook)
@@ -905,6 +908,9 @@ def suggest_plays(engagement: dict, findings: list[dict], playbook: list) -> tup
         if hit:
             excluded_findings.append({"finding_id": f.get("id"), "title": f.get("title"),
                                       "reason": f"affected asset is out of scope ({hit})"})
+        elif f.get("id") in held_ids:
+            excluded_findings.append({"finding_id": f.get("id"), "title": f.get("title"),
+                                      "reason": "held back by the scope guard"})
         else:
             eligible.append(f)
     eligible.sort(key=lambda f: _SEV_ORDER.get(f.get("severity"), 5))

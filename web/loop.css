@@ -55,3 +55,24 @@
 .log-form select{width:100%; padding:9px 10px}
 .log-bar{display:flex; align-items:center; gap:12px}
 @media (max-width:720px){ .log-row{grid-template-columns:1fr} }
+
+/* ── Scope guard ──────────────────────────────────────────────── */
+.scope-chip{font-family:var(--mono); font-size:10px; letter-spacing:.03em; padding:1px 7px; border-radius:5px;
+  border:1px solid var(--line-strong); color:var(--ink-soft); background:var(--surface-2); white-space:nowrap}
+.scope-chip.scope-in{border-color:var(--good); color:var(--good)}
+.scope-chip.scope-out{border-color:var(--crit); color:var(--crit); background:color-mix(in srgb, var(--crit) 10%, var(--surface))}
+.scope-chip.scope-unknown{border-style:dashed}
+.scope-banner{border:1px solid var(--line-strong); border-left:4px solid var(--line-strong); border-radius:var(--radius-sm);
+  background:var(--surface-2); padding:10px 14px; margin-bottom:14px; font-size:13px; color:var(--ink-soft)}
+.scope-banner.scope-out{border-left-color:var(--crit)}
+.scope-banner.scope-in{border-left-color:var(--good)}
+.scope-banner.scope-unknown{border-left-color:var(--warn)}
+.scope-banner-h{display:flex; gap:10px; align-items:center; flex-wrap:wrap; color:var(--ink)}
+.scope-asset{display:flex; gap:10px; flex-wrap:wrap; margin-top:6px; font-size:12.5px}
+.scope-asset-name{font-family:var(--mono); font-size:11.5px; color:var(--ink); overflow-wrap:anywhere}
+.scope-asset-why{color:var(--ink-faint)}
+.scope-decision{margin-top:8px; font-size:12px; color:var(--ink-soft); font-style:italic; overflow-wrap:anywhere}
+.scope-form{display:flex; gap:10px; align-items:center; flex-wrap:wrap; margin-top:10px}
+.scope-form input{flex:1; min-width:240px; font-family:var(--sans); font-size:13px; padding:8px 10px;
+  border:1px solid var(--line-strong); border-radius:7px; background:var(--field); color:var(--ink)}
+.scope-form .btn{font-size:13px; padding:7px 14px}

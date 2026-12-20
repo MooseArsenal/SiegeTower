@@ -848,6 +848,7 @@ function renderFindingsList(){
     d.onclick=()=>{ findState.selected=f.id; renderFindingsList(); selectFinding(f.id); };
     box.appendChild(d);
   });
+  if(window.stLoop) window.stLoop.afterFindingsList();
 }
 async function selectFinding(id){
   try{ const f=await (await api('/api/findings/'+id)).json(); renderFindingEditor(f); }catch(e){}
@@ -926,6 +927,7 @@ function renderFindingEditor(f){
   } else {
     $('#fe_evupload').innerHTML='<p class="fe-note">Save the finding first to attach evidence.</p>';
   }
+  if(window.stLoop) window.stLoop.afterFindingEditor(isNew?null:f);
 }
 
 function collectFindingForm(){
@@ -1031,6 +1033,7 @@ async function importScan(fileInput){
     const d=await r.json().catch(()=>({}));
     if(!r.ok){ if(note) note.textContent=(d.detail||'Import failed.'); return; }
     if(note) note.textContent=`Imported ${d.imported} finding(s) from ${d.source}.`;
+    if(window.stLoop) window.stLoop.afterImport(d, note);
     await loadFindingsList();
   }catch(e){ if(note) note.textContent='Import failed.'; }
   finally{ fileInput.value=''; }

@@ -145,6 +145,26 @@ These work with AI assist off; none of them sends anything anywhere.
   Content-Security-Policy; the PDF uses the existing report exporter. Every
   value is escaped.
 
+- **Scope guard** — every finding's assets (host names, URLs, IP addresses,
+  networks) are compared with the engagement's in-scope targets and out-of-scope
+  list, and the finding is marked **in scope**, **out of scope** or **scope
+  unknown**. A scan import reports the split and stores every finding — nothing
+  is dropped. A finding on an out-of-scope asset stays visible in the Findings
+  panel but is **held back** from reports, share links, the ATT&CK layer, AI
+  play suggestions and the exercise scenario until someone clicks *Include it
+  anyway* and gives a reason; that decision records who, when and why, is
+  written to the audit log, and can be reversed.
+
+  Scope entries understood: an exact host (`app.example.com`), a wildcard
+  (`*.example.com` — sub-domains at any depth, not the bare domain), an IP
+  address, a CIDR network, an address range (`10.0.0.10-10.0.0.50`), and a URL
+  (host, plus the port and path prefix when given). An out-of-scope entry
+  always wins over an in-scope one, and an out-of-scope host takes its
+  sub-domains with it. Names are never resolved: a host-name asset cannot match
+  an IP range and is reported as unknown. The classification is recomputed
+  whenever it is shown, so changing the rules of engagement re-sorts existing
+  findings.
+
 ## AI assist (optional, off by default)
 
 Siege Tower can ask Anthropic's Claude to draft four things for a consultant to
@@ -205,6 +225,7 @@ server/             # a thin FastAPI app wrapping the engine (SQLite persistence
   coverage.py       #   detection coverage import (Navigator layer → status per technique)
   engagement_log.py #   the append-only engagement log
   engagement_report.py #  the engagement report (HTML + PDF)
+  scope.py          #   scope guard: asset vs. rules of engagement (urllib.parse + ipaddress)
 web/                # the planner UI (fetches from the server; no build step)
   loop.js, loop.css #   the engagement loop UI (text nodes only)
 integrations/bulwark/   # how to embed the engine in a larger platform
@@ -231,6 +252,8 @@ All endpoints are planning/documentation only — none execute anything or conta
 | `GET/PUT/DELETE` | `/api/engagements/{id}` | read / update / remove one |
 | `GET`  | `/api/engagements/{id}/report?format=json\|markdown\|docx\|pdf` | compile the report (branded DOCX/PDF include findings) |
 | `GET/POST/PUT/DELETE` | `/api/findings`, `/api/library` | findings & reusable findings library |
+| `POST` | `/api/imports` | import a Bulwark or SARIF scan as findings; the answer classifies each one against the rules of engagement |
+| `POST` | `/api/findings/{id}/scope-decision` | include (or hold back again) a finding on an out-of-scope asset — reason required, audited (operator) |
 | `POST/GET` | `/api/evidence` (+`/{id}/download`) | upload / fetch evidence (hashed, encrypted) |
 | `GET`  | `/api/cvss?vector=...` | CVSS v3.1 score + severity |
 | `GET`  | `/api/engagements/{id}/engagement-report?format=html\|pdf\|json` | the engagement report: RoE, plan, log timeline, findings, ATT&CK summary, detection picture |

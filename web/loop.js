@@ -316,8 +316,89 @@ async function reportDownload(fmt){
 }
 document.querySelectorAll('[data-engrep]').forEach(b=>{ b.onclick=()=>reportDownload(b.dataset.engrep); });
 
+/* ── 4. Scope guard on findings ───────────────────────────────── */
+const SCOPE_LABEL={'in':'in scope','out':'out of scope','unknown':'scope unknown'};
+
+function scopeAfterImport(d, note){
+  if(!d || !d.scope || !note) return;
+  const s=d.scope;
+  let t='Imported '+d.imported+' finding(s) from '+d.source+': '+s.in_scope+' in scope, '
+    +s.out_of_scope+' out of scope, '+s.unknown+' unknown.';
+  if(s.held_back) t+=' The '+s.held_back+' out-of-scope finding(s) are kept here but held back from '
+    +'plans, reports and exports until you choose to include them.';
+  note.textContent=t;
+}
+
+function scopeChip(sc){
+  const held=sc.status==='out' && sc.held_back;
+  const chip=h('span','scope-chip scope-'+sc.status, SCOPE_LABEL[sc.status]+(held?' · held back':(sc.included_by_decision?' · included':'')));
+  return chip;
+}
+
+function scopeDecorateList(){
+  const nodes=document.querySelectorAll('#findItems .find-item');
+  nodes.forEach((node,i)=>{
+    const f=findState.items[i]; if(!f || !f.scope) return;
+    const meta=node.querySelector('.fi-meta'); if(!meta) return;
+    meta.appendChild(scopeChip(f.scope));
+  });
+}
+
+function scopeBanner(f){
+  const ed=$('#findEditor'); if(!ed) return;
+  const old=ed.querySelector('.scope-banner'); if(old) old.remove();
+  if(!f || !f.scope) return;
+  const sc=f.scope;
+  const box=h('div','scope-banner scope-'+sc.status);
+  const head=h('div','scope-banner-h');
+  head.appendChild(scopeChip(sc));
+  head.appendChild(h('span',null, sc.status==='out'
+    ? (sc.held_back ? 'Held back from plans, reports and exports.' : 'Included by a recorded decision.')
+    : sc.status==='in' ? 'Every affected asset is inside the rules of engagement.'
+    : 'Could not be placed inside or outside the rules of engagement. It is kept in reports; check it.'));
+  box.appendChild(head);
+  (sc.assets||[]).forEach(a=>{
+    const row=h('div','scope-asset');
+    row.appendChild(h('span','scope-asset-name',a.asset));
+    row.appendChild(h('span','scope-asset-why',SCOPE_LABEL[a.status]+' — '+a.reason));
+    box.appendChild(row);
+  });
+  if(sc.decision){
+    box.appendChild(h('div','scope-decision',
+      (sc.decision.include?'Included':'Held back')+' by '+sc.decision.by+' on '
+      +String(sc.decision.at||'').slice(0,16).replace('T',' ')+' UTC — reason: '+sc.decision.reason));
+  }
+  if(sc.status==='out' && canEdit()){
+    const form=h('div','scope-form');
+    const reason=h('input'); reason.maxLength=500; reason.autocomplete='off';
+    reason.placeholder = sc.held_back ? 'Why this out-of-scope finding should be included (recorded and audited)'
+                                      : 'Why it should be held back again (recorded and audited)';
+    const btn=h('button','btn btn-ghost', sc.held_back?'Include it anyway':'Hold it back again'); btn.type='button';
+    const msg=h('span','fe-note','');
+    btn.onclick=async()=>{
+      const why=reason.value.trim();
+      if(why.length<3){ msg.textContent='Give a reason; the decision is logged with it.'; return; }
+      msg.textContent='Saving…';
+      try{
+        const r=await api('/api/findings/'+encodeURIComponent(f.id)+'/scope-decision',
+          {method:'POST',body:JSON.stringify({include:!!sc.held_back,reason:why})});
+        const d=await jsonOf(r);
+        if(!r.ok){ msg.textContent=detailOf(d,'The decision was not recorded.'); return; }
+        await loadFindingsList();
+        scopeBanner(d);
+      }catch(e){ msg.textContent='Could not reach the server; nothing was changed.'; }
+    };
+    form.appendChild(reason); form.appendChild(btn); form.appendChild(msg);
+    box.appendChild(form);
+  }
+  ed.insertBefore(box, ed.firstChild);
+}
+
 /* ── Hooks called from app.js ─────────────────────────────────── */
 window.stLoop={
+  afterImport(d,note){ scopeAfterImport(d,note); },
+  afterFindingsList(){ scopeDecorateList(); },
+  afterFindingEditor(f){ scopeBanner(f); },
   afterBoard(){ covDecorateBoard(); },
   afterExecPanel(){ covDecorateExec(); elog.msg=''; logRender(); },
   onEngagement(){ cov.showBlind=false; covLoad(); logLoad(); },

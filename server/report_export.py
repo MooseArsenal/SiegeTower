@@ -404,6 +404,8 @@ def to_docx(ctx: dict) -> bytes:
 
     # Findings detail.
     _h1("Findings")
+    for line in (ctx.get("scope") or {}).get("notes") or []:
+        doc.add_paragraph(str(line)).runs[0].italic = True
     if not findings:
         doc.add_paragraph("No findings recorded.")
     for i, f in enumerate(findings, 1):
@@ -591,6 +593,8 @@ def to_pdf(ctx: dict) -> bytes:
         story.append(rm)
 
     story.append(Paragraph("Findings", h1))
+    for line in (ctx.get("scope") or {}).get("notes") or []:
+        story.append(Paragraph(f"<i>{esc(line)}</i>", body))
     if not findings:
         story.append(Paragraph("No findings recorded.", body))
     for i, f in enumerate(findings, 1):
