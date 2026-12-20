@@ -183,6 +183,39 @@ def test_public_share_hides_internal_fields(client):
         assert leaked not in body
 
 
+def test_public_share_downloads_hide_internal_fields(client):
+    """The PDF, Word and Markdown files behind a share link carry the same
+    reduced view as the share page: no operators, step notes, RoE notes or tags."""
+    import io
+    import zipfile
+    pypdf = pytest.importorskip("pypdf")
+    h = _auth(client)
+    eid = client.post("/api/engagements", headers=h, json={
+        "name": "E", "roe_notes": "Zq7RoeNote callback number",
+        "plan": [{"uid": "u1", "tid": "T1190"}],
+        "logs": {"u1": {"outcome": "succeeded", "operator": "Zq7Operator",
+                        "notes": "Zq7StepNote internal"}}}).json()["id"]
+    client.post("/api/findings", headers=h, json={
+        "title": "SQLi", "engagement_id": eid, "severity": "high", "tags": ["Zq7Tag"]})
+    token = client.post(f"/api/engagements/{eid}/shares", headers=h, json={}).json()["token"]
+
+    md = client.get(f"/api/share/{token}/download?format=markdown")
+    pdf = client.get(f"/api/share/{token}/download?format=pdf")
+    docx = client.get(f"/api/share/{token}/download?format=docx")
+    assert md.status_code == pdf.status_code == docx.status_code == 200
+    pdf_text = "\n".join(pg.extract_text() for pg in pypdf.PdfReader(io.BytesIO(pdf.content)).pages)
+    with zipfile.ZipFile(io.BytesIO(docx.content)) as z:
+        docx_text = "\n".join(z.read(n).decode("utf-8", "ignore") for n in z.namelist() if n.endswith(".xml"))
+    for name, text in (("markdown", md.text), ("pdf", pdf_text), ("docx", docx_text)):
+        assert "SQLi" in text, name
+        assert "Zq7" not in text, name
+
+    # The signed-in export still has the internal detail.
+    full = client.get(f"/api/engagements/{eid}/report?format=markdown", headers=h)
+    if full.status_code == 200:
+        assert "Zq7Operator" in full.text
+
+
 # ── SSO: browser-bound, and bound to (issuer, sub) — never to a username ──
 
 def _fake_idp(monkeypatch, sso, claims):

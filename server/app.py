@@ -1290,7 +1290,8 @@ def public_share_download(token: str, format: str = "pdf"):
     s = db.resolve_share(token)
     if not s:
         raise HTTPException(status_code=404, detail="This link is invalid or has expired")
-    rep = _assemble_report(s["engagement_id"], s["org_id"])
+    # Same reduced view as the share page: the files must not carry more than it does.
+    rep = _public_projection(_assemble_report(s["engagement_id"], s["org_id"]))
     name = (rep["engagement"].get("name") or "engagement").replace('"', "").replace("\n", "")
     if format == "markdown":
         return Response(content=render_markdown(rep), media_type="text/markdown")
