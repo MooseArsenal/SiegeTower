@@ -1,0 +1,25 @@
+# Dependabot version updates: one weekly batch per ecosystem.
+# Minor and patch releases arrive together in a single pull request; each major
+# release gets its own, so a breaking change is reviewed alone.
+# Security updates are separate and are not limited by anything here.
+version: 2
+updates:
+  - package-ecosystem: "pip"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    open-pull-requests-limit: 5
+    groups:
+      python:
+        update-types: ["minor", "patch"]
+
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    open-pull-requests-limit: 5
+    groups:
+      actions:
+        patterns: ["*"]
