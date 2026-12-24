@@ -85,8 +85,7 @@ def test_generated_first_run_password_must_be_changed(tmp_path, monkeypatch, cap
     only good for getting to the change-password screen."""
     import re
     monkeypatch.setenv("SIEGETOWER_DB", str(tmp_path / "first.db"))
-    for name in ("SIEGETOWER_ADMIN_PASSWORD", "SIEGE_ADMIN_PASSWORD"):
-        monkeypatch.delenv(name, raising=False)
+    monkeypatch.delenv("SIEGETOWER_ADMIN_PASSWORD", raising=False)
     monkeypatch.setenv("SIEGETOWER_ADMIN_USERNAME", "admin")
     from server.security import generate_key
     monkeypatch.setenv("SIEGETOWER_ENCRYPTION_KEY", generate_key())
