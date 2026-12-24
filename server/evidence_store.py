@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import re
 from pathlib import Path
 
 from . import env
@@ -32,11 +33,22 @@ def sha256_hex(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+# Both path segments are server-generated ids. Callers look an id up in the
+# database before touching the store, but the store checks for itself too, so
+# a value that is not a plain id can never become part of a path.
+_SEGMENT = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
+
+
 def _path_for(org_id: str, evidence_id: str) -> Path:
-    # org_id and evidence_id are server-generated UUIDs — safe as path segments.
-    d = Path(_base_dir()) / org_id
-    d.mkdir(parents=True, exist_ok=True)
-    return d / evidence_id
+    for segment in (org_id, evidence_id):
+        if not isinstance(segment, str) or not _SEGMENT.fullmatch(segment):
+            raise ValueError("invalid evidence path segment")
+    base = os.path.realpath(_base_dir())
+    full = os.path.normpath(os.path.join(base, org_id, evidence_id))
+    if not full.startswith(base + os.sep):
+        raise ValueError("evidence path escapes the evidence directory")
+    os.makedirs(os.path.dirname(full), exist_ok=True)
+    return Path(full)
 
 
 def save(org_id: str, evidence_id: str, data: bytes) -> None:

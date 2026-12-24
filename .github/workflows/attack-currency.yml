@@ -8,6 +8,10 @@ on:
     - cron: "17 6 * * 1"   # Mondays 06:17 UTC
   workflow_dispatch:
 
+# The token these jobs get can read the repository and nothing else.
+permissions:
+  contents: read
+
 jobs:
   currency:
     runs-on: ubuntu-latest

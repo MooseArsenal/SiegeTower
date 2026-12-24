@@ -111,3 +111,19 @@ def test_empty_upload_rejected(client):
     r = client.post("/api/evidence", headers=h,
                     files={"file": ("empty.txt", b"", "text/plain")})
     assert r.status_code == 400
+
+
+def test_store_refuses_ids_that_are_not_plain(tmp_path, monkeypatch):
+    """The store builds paths only from plain ids, whatever its caller checked."""
+    import pytest
+    from server import evidence_store
+
+    monkeypatch.setenv("SIEGETOWER_EVIDENCE_DIR", str(tmp_path / "store"))
+    good = evidence_store._path_for("org-1", "3f0c9a52-7a55-4d0e-9a55-0b7f3c1a9e08")
+    assert str(good).startswith(str((tmp_path / "store").resolve()))
+    for org, eid in (("..", "x"), ("org-1", ".."), ("org-1", "../../etc/passwd"),
+                     ("org-1", "a/b"), ("org-1", "a\\b"), ("org-1", ""),
+                     ("org-1", "C:evil"), ("org-1", "x" * 65), ("", "x")):
+        with pytest.raises(ValueError):
+            evidence_store._path_for(org, eid)
+    assert not (tmp_path / "etc").exists()
