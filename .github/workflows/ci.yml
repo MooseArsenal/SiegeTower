@@ -5,6 +5,10 @@ on:
     branches: [ main ]
   pull_request:
 
+# The token these jobs get can read the repository and nothing else.
+permissions:
+  contents: read
+
 jobs:
   test:
     runs-on: ubuntu-latest

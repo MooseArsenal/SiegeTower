@@ -189,13 +189,16 @@ def _ensure_bootstrap_admin() -> None:
         import secrets
         password = secrets.token_urlsafe(18)
         generated = True
-    db.create_user(org["id"], username, password, role="admin")
+    # A generated password has been printed to the console, so it must not
+    # stay in use: the first sign-in is held at the change-password screen.
+    db.create_user(org["id"], username, password, role="admin", must_change=generated)
     if generated:
         banner = "=" * 72
         print(
             f"\n{banner}\nSIEGE TOWER — first-run admin created\n"
             f"  username: {username}\n  password: {password}\n"
-            f"  (set SIEGETOWER_ADMIN_PASSWORD to choose your own; change it after login)\n"
+            f"  (you will be asked to change it at first sign-in; set\n"
+            f"   SIEGETOWER_ADMIN_PASSWORD to choose your own)\n"
             f"{banner}",
             flush=True,
         )

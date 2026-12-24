@@ -45,7 +45,7 @@ python -m server        # or: siege-tower-server   (SIEGETOWER_RELOAD=1 for auto
 
 The app requires authentication. On first run it creates one organization and
 an `admin` user (password from `SIEGETOWER_ADMIN_PASSWORD`, or generated and printed
-once to the log). Engagements are isolated per organization, and the stored data
+once to the log; a generated password must be changed at first sign-in). Engagements are isolated per organization, and the stored data
 is encrypted at rest when `SIEGETOWER_ENCRYPTION_KEY` is set. See
 [SECURITY.md](SECURITY.md) for the full security model and configuration.
 

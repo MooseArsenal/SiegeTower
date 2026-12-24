@@ -78,3 +78,36 @@ def test_reset_is_admin_only(client, tmp_path):
                       json={"username": "viewer1", "password": "viewer-pass-123", "role": "viewer"}).json()["id"]
     vt = _tok(client, "viewer1", "viewer-pass-123")
     assert client.post(f"/api/users/{uid}/reset-password", headers=_h(vt)).status_code == 403
+
+
+def test_generated_first_run_password_must_be_changed(tmp_path, monkeypatch, capsys):
+    """With no password configured, the generated one is printed once and is
+    only good for getting to the change-password screen."""
+    import re
+    monkeypatch.setenv("SIEGETOWER_DB", str(tmp_path / "first.db"))
+    monkeypatch.delenv("SIEGETOWER_ADMIN_PASSWORD", raising=False)
+    monkeypatch.setenv("SIEGETOWER_ADMIN_USERNAME", "admin")
+    from server.security import generate_key
+    monkeypatch.setenv("SIEGETOWER_ENCRYPTION_KEY", generate_key())
+    import server.security as sec; importlib.reload(sec)
+    import server.db as db; importlib.reload(db)
+    import server.app as app_mod; importlib.reload(app_mod)
+    with TestClient(app_mod.app) as c:
+        printed = capsys.readouterr().out
+        generated = re.search(r"password: (\S+)", printed).group(1)
+        assert "asked to change it at first sign-in" in printed
+        t = _tok(c, "admin", generated)
+        assert c.get("/api/auth/me", headers=_h(t)).json()["must_change"] is True
+        # Everything else is refused until the password is changed.
+        assert c.get("/api/users", headers=_h(t)).status_code == 403
+        assert c.post("/api/auth/change-password", headers=_h(t),
+                      json={"current_password": generated,
+                            "new_password": "brand-new-password-9"}).status_code == 200
+        t2 = _tok(c, "admin", "brand-new-password-9")
+        assert c.get("/api/auth/me", headers=_h(t2)).json()["must_change"] is False
+        assert c.get("/api/users", headers=_h(t2)).status_code == 200
+
+
+def test_configured_first_run_password_is_not_forced(client):
+    """A password the operator chose through the environment is theirs to keep."""
+    assert client.get("/api/auth/me", headers=_h(_tok(client))).json()["must_change"] is False
