@@ -342,6 +342,17 @@ pip install -e ".[dev]"
 pytest -q
 ```
 
+CI installs the exact versions in `requirements.lock.txt` and checks every
+download against its recorded hash. To get the same set locally:
+
+```bash
+python -m pip install --require-hashes -r requirements.lock.txt
+python -m pip install --no-deps -e .
+```
+
+The header of that file says how to regenerate it after changing
+`pyproject.toml`.
+
 ## License
 
 MIT — see [LICENSE](LICENSE).
