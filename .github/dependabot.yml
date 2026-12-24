@@ -6,6 +6,9 @@ version: 2
 updates:
   - package-ecosystem: "pip"
     directory: "/"
+    # Pins in requirements.lock.txt move; minimums in pyproject.toml only move
+    # when a new release falls outside them.
+    versioning-strategy: increase-if-necessary
     schedule:
       interval: "weekly"
       day: "monday"

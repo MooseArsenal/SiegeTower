@@ -7,7 +7,7 @@ name = "siege-tower"
 version = "0.1.0"
 description = "Rules + ATT&CK red-team engagement planner: a standalone app (engine + API + web UI) that plans and documents, and never runs anything."
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 license = { text = "MIT" }
 authors = [{ name = "MooseArsenal / Siege Tower" }]
 keywords = ["red-team", "attack-planning", "mitre-attack", "pentest", "roe", "engagement"]
@@ -21,7 +21,9 @@ server = ["fastapi>=0.115", "uvicorn[standard]>=0.29", "cryptography>=42.0", "py
 # The ai extra is opt-in: LLM drafting features (off unless ANTHROPIC_API_KEY and
 # SIEGETOWER_AI_ENABLED are set). The app imports and runs without it.
 ai = ["anthropic>=2.22,<3", "pypdf>=5.0"]
-dev = ["pytest>=8.0", "httpx>=0.27", "fastapi>=0.115", "uvicorn[standard]>=0.29", "cryptography>=42.0", "python-multipart>=0.0.18", "python-docx>=1.1", "reportlab>=4.0", "pillow>=10.3", "pyjwt>=2.10.1", "anthropic>=2.22,<3", "pypdf>=5.0", "pyyaml>=6.0"]
+# setuptools is here so the locked install can build this package without
+# fetching an unpinned build tool.
+dev = ["pytest>=8.0", "httpx>=0.27", "fastapi>=0.115", "uvicorn[standard]>=0.29", "cryptography>=42.0", "python-multipart>=0.0.18", "python-docx>=1.1", "reportlab>=4.0", "pillow>=10.3", "pyjwt>=2.10.1", "anthropic>=2.22,<3", "pypdf>=5.0", "pyyaml>=6.0", "setuptools>=77"]
 
 [project.scripts]
 siege-tower = "siege_tower.cli:main"
