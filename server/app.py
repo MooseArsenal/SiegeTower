@@ -69,7 +69,7 @@ def _finalize_finding(data: dict) -> dict:
                 data["cvss_version"] = scored["version"]
     return data
 
-from . import ai_assist, auth, db, env
+from . import ai_assist, auth, db, env, sample_engagement
 from .bootstrap import build_bootstrap
 from .report import build_report, render_markdown
 from .security import (
@@ -896,6 +896,13 @@ def _prune_plan_notes(notes: dict | None, plan: list) -> dict | None:
     if not steps and not dets:
         return None
     return {**notes, "steps": steps, "detections": dets}
+
+
+@app.get("/api/sample-engagement")
+def sample_engagement_doc(user: dict = Depends(auth.current_user)):
+    """A made-up finished engagement to look at. Never stored: see
+    server/sample_engagement.py."""
+    return sample_engagement.build()
 
 
 @app.get("/api/engagements")

@@ -61,6 +61,11 @@ it never leaves your machine and holds only what you type. The one exception is
 the optional [AI assist](#ai-assist-optional-off-by-default), which is off unless
 you configure it and switch it on for an engagement.
 
+New here? **See a finished sample**, on the home page, opens a made-up six-step
+engagement in the Execute screen, with outcomes, notes and its field report. It
+is labelled as a sample, has made-up hosts, and cannot be saved, so it never
+appears in your engagement history.
+
 ## What you get
 
 - **Launch page** — start a new engagement, or review past ones (with progress),
