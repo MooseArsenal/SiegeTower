@@ -349,6 +349,14 @@ button{font-family:inherit}
 .hero h1{font-size:clamp(30px,4.6vw,46px); line-height:1.02; max-width:16ch}
 .hero p{font-size:16px; color:var(--ink-soft); max-width:60ch; margin:14px 0 0}
 .hero-cta{display:flex; gap:13px; flex-wrap:wrap; margin-top:24px}
+.sample-note{display:flex; align-items:center; gap:12px; flex-wrap:wrap; margin-bottom:16px; padding:12px 14px;
+  border:1px solid var(--warn); border-radius:10px; color:var(--ink); font-size:13.5px;
+  background:color-mix(in srgb, var(--warn) 14%, transparent)}
+.sample-note[hidden]{display:none}
+.linkish{background:none; border:0; padding:0; color:var(--accent); text-decoration:underline; cursor:pointer; font:inherit}
+.sample-note > span:nth-child(2){flex:1; min-width:240px}
+.sample-tag{font-family:var(--mono); font-size:11px; letter-spacing:.12em; text-transform:uppercase;
+  padding:2px 8px; border:1px solid var(--warn); border-radius:999px}
 .btn-lg{font-size:16px; padding:14px 26px}
 .hero-stats{display:flex; gap:26px; flex-wrap:wrap; margin-top:26px; padding-top:20px; border-top:1px solid var(--line)}
 .hstat .n{font-family:var(--display); font-weight:700; font-size:26px; line-height:1}
@@ -884,6 +892,7 @@ table.team select{padding:5px 7px;border:1px solid var(--line-strong);border-rad
             <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><path d="M17.5 14v7M14 17.5h7"/></svg>
             Build from the library
           </button>
+          <button class="btn btn-ghost btn-lg" id="sampleBtn">See a finished sample</button>
         </div>
         <div class="hero-stats">
           <div class="hstat"><div class="n tnum" id="heroTech">49</div><div class="l">ATT&amp;CK techniques</div></div>
@@ -1088,6 +1097,11 @@ table.team select{padding:5px 7px;border:1px solid var(--line-strong);border-rad
 
     <!-- STAGE 4 — EXECUTE (run & document) -->
     <section class="stage hidden" id="stage-execute">
+      <div class="sample-note" id="sampleNote" role="note" hidden>
+        <span class="sample-tag">Sample</span>
+        <span id="sampleNoteText"></span>
+        <button class="btn btn-ghost" id="sampleLeaveBtn" type="button">Plan your own</button>
+      </div>
       <div class="stage-head" style="margin-bottom:16px">
         <div class="eyebrow">Engagement underway · document each move</div>
         <h1 id="execTitle">Execute the plan</h1>

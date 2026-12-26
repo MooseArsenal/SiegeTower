@@ -500,7 +500,7 @@ async function renderHistory(){
   let items=[];
   try{ items=((await (await api('/api/engagements')).json()).engagements)||[]; }
   catch(e){ list.innerHTML='<p style="color:var(--ink-faint);font-size:13.5px;padding:10px">Could not reach the server.</p>'; return; }
-  if(!items.length){ list.innerHTML='<p style="color:var(--ink-faint);font-size:13.5px;padding:10px">No saved engagements yet. Plan one, then Save it from the Execute screen.</p>'; return; }
+  if(!items.length){ list.innerHTML='<p style="color:var(--ink-faint);font-size:13.5px;padding:10px">No saved engagements yet. Plan one, then Save it from the Execute screen, or <button class="linkish" id="sampleHistBtn" type="button">see a finished sample</button>.</p>'; $('#sampleHistBtn').onclick=openSample; return; }
   items.forEach(h=>{
     const pr=h.progress||{pct:0,worked:0,steps:0}; const date=(h.updated_at||'').slice(0,10);
     const c=el('div','eng-card');
@@ -513,7 +513,22 @@ async function renderHistory(){
     list.appendChild(c);
   });
 }
+/* The sample engagement: a made-up finished one, opened in the real Execute
+   screen so it reads exactly like a saved engagement. It has no id and is never
+   sent to the server; saveEngagement() refuses while it is open. */
+function setSample(doc){
+  state.sample=!!(doc&&doc.sample);
+  const n=$('#sampleNote'); if(n){ n.hidden=!state.sample; $('#sampleNoteText').textContent=state.sample?(doc.notice||''):''; }
+  const sb=$('#saveBtn'); if(sb){ sb.disabled=state.sample; sb.title=state.sample?'The sample cannot be saved':''; }
+}
+async function openSample(){
+  try{
+    const res=await api('/api/sample-engagement'); if(!res.ok) throw new Error();
+    loadEngagement(await res.json());
+  }catch(e){ const b=$('#sampleBtn'); if(b){ b.textContent='Sample unavailable'; b.disabled=true; } }
+}
 function loadEngagement(h){
+  setSample(h);
   state.engagementId=h.id||null;
   state.objective=h.objective||state.objective; state.box=h.box_type||state.box; state.confirmed=true;
   // Keep new step ids clear of the ones this engagement already uses.
@@ -665,7 +680,9 @@ function openReport(){
     <div style="margin-top:14px">${rows||'<div class="rv" style="color:var(--ink-faint)">Add pieces to the board and document them to populate the log.</div>'}</div>
     <p style="margin-top:22px;font-size:12px;color:var(--ink-faint)">Compiled by Siege Tower — a planning &amp; documentation artifact. Mirrors the JSON / Markdown report the Bulwark API produces from the same data.</p>`;
   const dlNote=$('#repDlNote');
-  if(dlNote) dlNote.textContent = state.engagementId
+  if(dlNote) dlNote.textContent = state.sample
+    ? 'Downloads and share links are for saved engagements. The sample is never saved.'
+    : state.engagementId
     ? 'Downloads reflect the last saved version.'
     : 'Save the engagement to enable downloads.';
   const sp=$('#sharePanel'); if(sp) sp.hidden=true;
@@ -691,7 +708,9 @@ function collectEngagement(){
 }
 // Returns true when the server accepted the save.
 async function saveEngagement(){
-  const note=$('#execNote'); const body=collectEngagement();
+  const note=$('#execNote');
+  if(state.sample){ if(note) note.textContent='This is the sample, so nothing is saved. Plan your own engagement to keep one.'; return false; }
+  const body=collectEngagement();
   try{
     const isNew=!state.engagementId;
     const url='/api/engagements'+(state.engagementId?('/'+state.engagementId):'');
@@ -724,11 +743,14 @@ document.querySelectorAll('[data-goto]').forEach(b=>b.addEventListener('click',(
 }));
 $('#homeBtn').addEventListener('click',()=>go('home'));
 $('#homeBtn').addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault(); go('home');}});
-$('#newEngBtn').onclick=()=>{ state.engagementId=null; state.plan=[]; state.logs={}; state.confirmed=false; state.aiPlanNotes=null;
+const leaveSample=()=>{ if(!state.sample) return; setSample(null); $('#fName').value=''; $('#fClient').value=''; $('#fAuth').value=''; $('#fTargets').value=''; state.seededFrom=null; };
+$('#sampleBtn').onclick=openSample;
+$('#sampleLeaveBtn').onclick=()=>$('#newEngBtn').click();
+$('#newEngBtn').onclick=()=>{ leaveSample(); state.engagementId=null; state.plan=[]; state.logs={}; state.confirmed=false; state.aiPlanNotes=null;
   $('#fOutScope').value=''; $('#fForbidden').value=''; $('#fRoeNotes').value='';
   resetAiPanels(); refreshAiStatus(); buildIntake(); syncChips(); go('intake');
   if(window.stLoop) window.stLoop.onEngagement(); };
-$('#scratchHomeBtn').onclick=()=>{ buildIntake(); syncChips(); openBuilderScratch(); };
+$('#scratchHomeBtn').onclick=()=>{ leaveSample(); buildIntake(); syncChips(); openBuilderScratch(); };
 $('#scratchBtn').onclick=openBuilderScratch;
 $('#genBtn').onclick=()=>{ buildPlans(); go('plans'); };
 $('#confirmBtn').onclick=confirmPlan;
